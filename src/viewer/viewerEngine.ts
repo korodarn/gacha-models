@@ -221,6 +221,9 @@ export class ViewerEngine {
   private _cameraAttached = true;
   private _lastCtrlScalePos: { x: number; y: number } | null = null;
   private _onCharacterScaleChange: ((scale: number) => void) | null = null;
+  private _onCharacterRotationChange:
+    | ((rot: { x: number; y: number; z: number }) => void)
+    | null = null;
   private _isRightRotating = false;
   private _rightRotatePivot = new Vector3();
   private _lastRightRotatePos = { x: 0, y: 0 };
@@ -476,6 +479,12 @@ export class ViewerEngine {
     this._onCharacterScaleChange = listener;
   }
 
+  public setCharacterRotationListener(
+    listener: ((rot: { x: number; y: number; z: number }) => void) | null
+  ): void {
+    this._onCharacterRotationChange = listener;
+  }
+
   public setLookAtEnabled(enabled: boolean): void {
     this._lookAtController.setEnabled(enabled);
     this._emitCompanionState(true);
@@ -501,6 +510,27 @@ export class ViewerEngine {
     this._activeCharacter.rootNode.position.set(0, 0, 0);
     this._activeCharacter.rootNode.rotation.set(0, 0, 0);
     this._activeCharacter.rootNode.rotationQuaternion = Quaternion.Identity();
+    this._syncGroundAndShadowToCharacter();
+    this._onCharacterRotationChange?.({ x: 0, y: 0, z: 0 });
+  }
+
+  public resetCharacterRotation(): void {
+    if (!this._activeCharacter) return;
+    this._activeCharacter.rootNode.rotation.set(0, 0, 0);
+    this._activeCharacter.rootNode.rotationQuaternion = Quaternion.Identity();
+    this._syncGroundAndShadowToCharacter();
+    this._onCharacterRotationChange?.({ x: 0, y: 0, z: 0 });
+  }
+
+  public setCharacterRotationDeg(xDeg: number, yDeg: number, zDeg: number): void {
+    if (!this._activeCharacter) return;
+    const degToRad = Math.PI / 180;
+    this._activeCharacter.rootNode.rotationQuaternion =
+      Quaternion.FromEulerAngles(
+        xDeg * degToRad,
+        yDeg * degToRad,
+        zDeg * degToRad
+      );
     this._syncGroundAndShadowToCharacter();
   }
 
@@ -1021,9 +1051,9 @@ export class ViewerEngine {
       );
       const physicsRuntime = runtime.physics?.getImpl(MmdWasmPhysicsRuntimeImpl);
       if (runtime.physics) {
-        runtime.physics.fixedTimeStep = 1 / 120;
-        runtime.physics.maxSubSteps = 10;
-        runtime.physics.setGravity(new Vector3(0, -98, 0));
+        runtime.physics.fixedTimeStep = 1 / 60;
+        runtime.physics.maxSubSteps = 4;
+        runtime.physics.setGravity(new Vector3(0, -82, 0));
       }
       if (physicsRuntime) {
         const info = new RigidBodyConstructionInfo(runtime.wasmInstance);
@@ -1326,6 +1356,13 @@ export class ViewerEngine {
           }
           root.rotationQuaternion = qDelta.multiply(root.rotationQuaternion);
           this._syncGroundAndShadowToCharacter();
+          const euler = root.rotationQuaternion.toEulerAngles();
+          const radToDeg = 180 / Math.PI;
+          this._onCharacterRotationChange?.({
+            x: Math.round(euler.x * radToDeg),
+            y: Math.round(euler.y * radToDeg),
+            z: Math.round(euler.z * radToDeg),
+          });
         }
         return;
       }

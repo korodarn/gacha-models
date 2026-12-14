@@ -137,6 +137,11 @@ export function App() {
   const [clickThroughEnabled, setClickThroughEnabled] = useState(true);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [characterScale, setCharacterScale] = useState(1.0);
+  const [characterRotation, setCharacterRotation] = useState({
+    x: 0,
+    y: 0,
+    z: 0,
+  });
   const [outlinesEnabled, setOutlinesEnabled] = useState(true);
   const [wireframe, setWireframe] = useState(false);
   const [physicsEnabled, setPhysicsEnabled] = useState(false);
@@ -205,12 +210,16 @@ export function App() {
     engine.setCharacterScaleListener((scale) => {
       setCharacterScale(scale);
     });
+    engine.setCharacterRotationListener((rot) => {
+      setCharacterRotation(rot);
+    });
     engineRef.current = engine;
     return () => {
       engine.setMotionStateListener(null);
       engine.setCompanionStateListener(null);
       engine.setInteractionListener(null);
       engine.setCharacterScaleListener(null);
+      engine.setCharacterRotationListener(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -927,6 +936,13 @@ export function App() {
                 >
                   Reset Pos
                 </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => engineRef.current?.resetCharacterRotation()}
+                >
+                  Reset Rot
+                </button>
               </div>
 
               <div className="slider-row" style={{ marginTop: "8px" }}>
@@ -945,6 +961,41 @@ export function App() {
                   onChange={(e) => setCharacterScale(Number(e.target.value))}
                 />
               </div>
+
+              <div className="shader-subhead">Rotation</div>
+              {(
+                [
+                  { axis: "x", label: "Rotate X (Pitch)" },
+                  { axis: "y", label: "Rotate Y (Yaw)" },
+                  { axis: "z", label: "Rotate Z (Roll)" },
+                ] as const
+              ).map(({ axis, label }) => (
+                <div key={axis} className="slider-row">
+                  <div className="slider-head">
+                    <span>{label}</span>
+                    <span className="slider-val">{characterRotation[axis]}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={characterRotation[axis]}
+                    onChange={(e) => {
+                      const next = {
+                        ...characterRotation,
+                        [axis]: Number(e.target.value),
+                      };
+                      setCharacterRotation(next);
+                      engineRef.current?.setCharacterRotationDeg(
+                        next.x,
+                        next.y,
+                        next.z
+                      );
+                    }}
+                  />
+                </div>
+              ))}
 
               {IS_TAURI && (
                 <>
