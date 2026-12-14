@@ -12,7 +12,7 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Plane } from "@babylonjs/core/Maths/math.plane";
-import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
@@ -176,12 +176,31 @@ export class ViewerEngine {
   private _disposed = false;
   private _wireframe = false;
   private _outlinesEnabled = true;
+  private _characterScale = 1.0;
   private _shaderSettings: WuWaShaderSettings = { ...DEFAULT_WUWA_SHADER_SETTINGS };
   private _lastAnimTimestampMs = performance.now();
   private readonly _onCanvasPointerLeave = (): void => {
     this._lookAtController.clearPointer();
     this._hoveredPart = null;
+    this._lastCtrlScalePos = null;
     this._canvas.style.cursor = "default";
+  };
+  private readonly _onWindowKeyUp = (e: KeyboardEvent): void => {
+    if (e.key === "Control") {
+      this._lastCtrlScalePos = null;
+      this._canvas.style.cursor =
+        this._hoveredPart === "torso"
+          ? "grab"
+          : this._hoveredPart !== null
+            ? "pointer"
+            : "default";
+    }
+  };
+  private readonly _onWindowBlur = (): void => {
+    this._lastCtrlScalePos = null;
+  };
+  private readonly _onCanvasContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
   };
 
   // M5 Companion interaction & state tracking
@@ -200,6 +219,11 @@ export class ViewerEngine {
   private _dragOffset = new Vector3();
   private _dragPart: BodyPartId | null = null;
   private _cameraAttached = true;
+  private _lastCtrlScalePos: { x: number; y: number } | null = null;
+  private _onCharacterScaleChange: ((scale: number) => void) | null = null;
+  private _isRightRotating = false;
+  private _rightRotatePivot = new Vector3();
+  private _lastRightRotatePos = { x: 0, y: 0 };
 
   // Petting gesture detection (back-and-forth movement over head/hair)
   private _lastPetCheckX = 0;
@@ -408,6 +432,9 @@ export class ViewerEngine {
       this._handlePointerEvent(info);
     })!;
     canvas.addEventListener("pointerleave", this._onCanvasPointerLeave);
+    canvas.addEventListener("contextmenu", this._onCanvasContextMenu);
+    window.addEventListener("keyup", this._onWindowKeyUp);
+    window.addEventListener("blur", this._onWindowBlur);
 
     this._resizeObserver = new ResizeObserver(() => {
       if (!this._disposed) {
@@ -443,6 +470,12 @@ export class ViewerEngine {
     this._onInteraction = listener;
   }
 
+  public setCharacterScaleListener(
+    listener: ((scale: number) => void) | null
+  ): void {
+    this._onCharacterScaleChange = listener;
+  }
+
   public setLookAtEnabled(enabled: boolean): void {
     this._lookAtController.setEnabled(enabled);
     this._emitCompanionState(true);
@@ -466,7 +499,85 @@ export class ViewerEngine {
   public resetCharacterPosition(): void {
     if (!this._activeCharacter) return;
     this._activeCharacter.rootNode.position.set(0, 0, 0);
+    this._activeCharacter.rootNode.rotation.set(0, 0, 0);
+    this._activeCharacter.rootNode.rotationQuaternion = Quaternion.Identity();
     this._syncGroundAndShadowToCharacter();
+  }
+
+  public setCharacterScale(scale: number): void {
+    const clamped = Math.max(0.35, Math.min(2.5, scale));
+    this._characterScale = clamped;
+    if (!this._activeCharacter) return;
+    this._activeCharacter.rootNode.scaling.set(clamped, clamped, clamped);
+    this._syncGroundAndShadowToCharacter();
+  }
+
+  /**
+   * Projects the active character's world-space bounding box into CSS-pixel
+   * viewport coordinates for desktop overlay input-region masking.
+   */
+  public getCharacterScreenRect(
+    paddingPx = 18
+  ): { x: number; y: number; width: number; height: number } | null {
+    if (this._disposed || !this._activeCharacter) return null;
+    const renderWidth = this._engine.getRenderWidth();
+    const renderHeight = this._engine.getRenderHeight();
+    const cssWidth = this._canvas.clientWidth || renderWidth;
+    const cssHeight = this._canvas.clientHeight || renderHeight;
+    if (renderWidth <= 0 || renderHeight <= 0 || cssWidth <= 0 || cssHeight <= 0) {
+      return null;
+    }
+
+    const bounds = this._activeCharacter.getBounds();
+    const { min, max } = bounds;
+    const corners = [
+      new Vector3(min.x, min.y, min.z),
+      new Vector3(max.x, min.y, min.z),
+      new Vector3(min.x, max.y, min.z),
+      new Vector3(max.x, max.y, min.z),
+      new Vector3(min.x, min.y, max.z),
+      new Vector3(max.x, min.y, max.z),
+      new Vector3(min.x, max.y, max.z),
+      new Vector3(max.x, max.y, max.z),
+    ];
+
+    const viewport = this._camera.viewport.toGlobal(renderWidth, renderHeight);
+    const transform = this._scene.getTransformMatrix();
+    const identity = Matrix.Identity();
+
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    let visibleCount = 0;
+
+    for (const corner of corners) {
+      const p = Vector3.Project(corner, identity, transform, viewport);
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      if (p.z < 0 || p.z > 1) continue;
+      const cx = (p.x / renderWidth) * cssWidth;
+      const cy = (p.y / renderHeight) * cssHeight;
+      if (cx < minX) minX = cx;
+      if (cy < minY) minY = cy;
+      if (cx > maxX) maxX = cx;
+      if (cy > maxY) maxY = cy;
+      visibleCount += 1;
+    }
+
+    if (visibleCount === 0) {
+      return null;
+    }
+
+    const x = Math.max(0, Math.floor(minX - paddingPx));
+    const y = Math.max(0, Math.floor(minY - paddingPx));
+    const right = Math.min(cssWidth, Math.ceil(maxX + paddingPx));
+    const bottom = Math.min(cssHeight, Math.ceil(maxY + paddingPx));
+    const width = right - x;
+    const height = bottom - y;
+    if (width <= 0 || height <= 0) {
+      return null;
+    }
+    return { x, y, width, height };
   }
 
   public setBackdrop(mode: BackdropMode): void {
@@ -828,6 +939,11 @@ export class ViewerEngine {
 
     nextHandle.setWireframe(this._wireframe);
     nextHandle.setOutlinesEnabled(this._outlinesEnabled);
+    nextHandle.rootNode.scaling.set(
+      this._characterScale,
+      this._characterScale,
+      this._characterScale
+    );
     nextHandle.setShaderMode(this._shaderSettings.mode);
     nextHandle.setOutlineWidthScale(this._shaderSettings.outlineWidth);
     nextHandle.setEyeThroughHairAlpha(this._shaderSettings.eyeThroughHairAlpha);
@@ -871,6 +987,9 @@ export class ViewerEngine {
 
     this._resizeObserver.disconnect();
     this._canvas.removeEventListener("pointerleave", this._onCanvasPointerLeave);
+    this._canvas.removeEventListener("contextmenu", this._onCanvasContextMenu);
+    window.removeEventListener("keyup", this._onWindowKeyUp);
+    window.removeEventListener("blur", this._onWindowBlur);
     this._scene.onBeforeAnimationsObservable.remove(this._beforeAnimObserver);
     this._scene.onBeforeRenderObservable.remove(this._renderObserver);
     this._scene.onAfterRenderingGroupObservable.remove(this._afterGroupObserver);
@@ -901,6 +1020,11 @@ export class ViewerEngine {
         new MmdWasmPhysics(this._scene)
       );
       const physicsRuntime = runtime.physics?.getImpl(MmdWasmPhysicsRuntimeImpl);
+      if (runtime.physics) {
+        runtime.physics.fixedTimeStep = 1 / 120;
+        runtime.physics.maxSubSteps = 10;
+        runtime.physics.setGravity(new Vector3(0, -98, 0));
+      }
       if (physicsRuntime) {
         const info = new RigidBodyConstructionInfo(runtime.wasmInstance);
         info.motionType = MotionType.Static;
@@ -930,9 +1054,16 @@ export class ViewerEngine {
       return;
     }
 
+    if (this._physicsEnabled && !this._loadedAnimation) {
+      mmdMesh.metadata.skeleton.returnToRest();
+      mmdMesh.computeWorldMatrix(true);
+    }
+
     const model = this._mmdRuntime.createMmdModel(mmdMesh, {
       trimMetadata: false,
-      buildPhysics: this._physicsEnabled,
+      buildPhysics: this._physicsEnabled
+        ? { disableOffsetForConstraintFrame: true }
+        : false,
     });
     this._mmdModel = model;
     this._headBone =
@@ -1159,6 +1290,79 @@ export class ViewerEngine {
     if (info.type === PointerEventTypes.POINTERMOVE) {
       this._lookAtController.setPointer(px, py);
 
+      if (this._isRightRotating && this._activeCharacter) {
+        const dx = px - this._lastRightRotatePos.x;
+        const dy = py - this._lastRightRotatePos.y;
+        this._lastRightRotatePos = { x: px, y: py };
+
+        if (dx !== 0 || dy !== 0) {
+          const sens = 0.0085;
+          const camForward = this._camera.getForwardRay(1).direction.normalize();
+          const camUp = Vector3.Up();
+          const camRight = Vector3.Cross(camUp, camForward);
+          if (camRight.lengthSquared() < 1e-6) {
+            camRight.set(1, 0, 0);
+          } else {
+            camRight.normalize();
+          }
+
+          const qYaw = Quaternion.RotationAxis(camUp, dx * sens);
+          const qPitch = Quaternion.RotationAxis(camRight, -dy * sens);
+          const qDelta = qYaw.multiply(qPitch);
+
+          const root = this._activeCharacter.rootNode;
+          const offset = root.position.subtract(this._rightRotatePivot);
+          const rotMat = Matrix.Identity();
+          qDelta.toRotationMatrix(rotMat);
+          Vector3.TransformCoordinatesToRef(offset, rotMat, offset);
+          root.position.copyFrom(this._rightRotatePivot).addInPlace(offset);
+
+          if (!root.rotationQuaternion) {
+            root.rotationQuaternion = Quaternion.FromEulerAngles(
+              root.rotation.x,
+              root.rotation.y,
+              root.rotation.z
+            );
+          }
+          root.rotationQuaternion = qDelta.multiply(root.rotationQuaternion);
+          this._syncGroundAndShadowToCharacter();
+        }
+        return;
+      }
+
+      if (
+        info.event.ctrlKey &&
+        !this._isDraggingCharacter &&
+        this._activeCharacter
+      ) {
+        if (!this._lastCtrlScalePos) {
+          this._lastCtrlScalePos = { x: px, y: py };
+          this._canvas.style.cursor = "nwse-resize";
+          return;
+        }
+        const dx = px - this._lastCtrlScalePos.x;
+        const dy = py - this._lastCtrlScalePos.y;
+        this._lastCtrlScalePos = { x: px, y: py };
+        const delta = -(dx + dy);
+        if (delta !== 0) {
+          const factor = Math.exp(delta * 0.0035);
+          this.setCharacterScale(this._characterScale * factor);
+          this._onCharacterScaleChange?.(this._characterScale);
+        }
+        this._canvas.style.cursor = "nwse-resize";
+        return;
+      }
+
+      if (this._lastCtrlScalePos) {
+        this._lastCtrlScalePos = null;
+        this._canvas.style.cursor =
+          this._hoveredPart === "torso"
+            ? "grab"
+            : this._hoveredPart !== null
+              ? "pointer"
+              : "default";
+      }
+
       if (
         this._isDraggingCharacter &&
         this._dragPlane &&
@@ -1253,7 +1457,29 @@ export class ViewerEngine {
     }
 
     if (info.type === PointerEventTypes.POINTERDOWN) {
+      if (info.event.button === 2 && this._activeCharacter) {
+        const hbHit = this._hitboxManager.pick(px, py);
+        const meshHit = hbHit
+          ? null
+          : this._scene.pick(px, py, (m) =>
+              this._activeCharacter!.meshes.includes(m)
+            );
+        const pivot =
+          hbHit?.worldPoint ??
+          meshHit?.pickedPoint ??
+          this._activeCharacter.getBounds().center;
+        this._rightRotatePivot.copyFrom(pivot);
+        this._lastRightRotatePos = { x: px, y: py };
+        this._isRightRotating = true;
+        this._setCameraAttached(false);
+        this._canvas.style.cursor = "grabbing";
+        return;
+      }
       if (info.event.button !== 0) return;
+      if (info.event.ctrlKey) {
+        this._setCameraAttached(false);
+        return;
+      }
       const hit = this._hitboxManager.pick(px, py);
       const shiftKey = Boolean(info.event.shiftKey);
       this._pointerDownInfo = {
@@ -1273,6 +1499,17 @@ export class ViewerEngine {
 
     if (info.type === PointerEventTypes.POINTERUP) {
       this._setCameraAttached(true);
+
+      if (this._isRightRotating) {
+        this._isRightRotating = false;
+        this._canvas.style.cursor =
+          this._hoveredPart === "torso"
+            ? "grab"
+            : this._hoveredPart !== null
+              ? "pointer"
+              : "default";
+        return;
+      }
 
       if (this._isDraggingCharacter) {
         const pos = this._activeCharacter?.rootNode.position;

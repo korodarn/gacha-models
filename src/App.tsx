@@ -9,6 +9,20 @@ import {
 } from "react";
 
 import type { AssetCatalog, AuxTextureSlot, CharacterCatalogEntry } from "./types/catalog";
+import { FloatingHudWindow } from "./components/FloatingHudWindow";
+import {
+  BROWSER_CAPABILITIES,
+  getAssetsBaseUrl,
+  getOverlayCapabilities,
+  isTauriRuntime,
+  type OverlayCapabilities,
+  quitOverlayApp,
+  type ScreenRect,
+  setAlwaysOnTop as setNativeAlwaysOnTop,
+  setClickThroughEnabled as setNativeClickThrough,
+  setInteractiveRegions,
+  subscribeOverlayTrayEvents,
+} from "./platform/overlayBridge";
 import { EXPRESSION_PRESETS, VOWEL_VISEMES } from "./viewer/expressions";
 import {
   LIGHTING_PRESETS,
@@ -29,7 +43,8 @@ import {
   type WuWaShaderSettings,
 } from "./viewer/wuwaToonPlugin";
 
-const ASSETS_BASE_URL = "/assets-store";
+const IS_TAURI = isTauriRuntime();
+const ASSETS_BASE_URL = getAssetsBaseUrl();
 
 const AUX_SLOT_LABELS: Record<AuxTextureSlot, string> = {
   normal: "Normal (_N)",
@@ -101,6 +116,9 @@ export function App() {
   const [activeInfo, setActiveInfo] = useState<LoadedCharacterInfo | null>(null);
 
   const [railOpen, setRailOpen] = useState(true);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
+  const [motionCollapsed, setMotionCollapsed] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
   const [panelTab, setPanelTab] = useState<
     "companion" | "expressions" | "shader" | "info"
@@ -110,7 +128,15 @@ export function App() {
   );
   const [interactionLog, setInteractionLog] = useState<InteractionEvent[]>([]);
 
-  const [backdrop, setBackdrop] = useState<BackdropMode>("dark");
+  const [backdrop, setBackdrop] = useState<BackdropMode>(() =>
+    IS_TAURI ? "transparent" : "dark"
+  );
+  const [overlayCaps, setOverlayCaps] =
+    useState<OverlayCapabilities>(BROWSER_CAPABILITIES);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [clickThroughEnabled, setClickThroughEnabled] = useState(true);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(true);
+  const [characterScale, setCharacterScale] = useState(1.0);
   const [outlinesEnabled, setOutlinesEnabled] = useState(true);
   const [wireframe, setWireframe] = useState(false);
   const [physicsEnabled, setPhysicsEnabled] = useState(false);
@@ -176,11 +202,15 @@ export function App() {
     engine.setInteractionListener((evt) => {
       setInteractionLog((prev) => [evt, ...prev].slice(0, 12));
     });
+    engine.setCharacterScaleListener((scale) => {
+      setCharacterScale(scale);
+    });
     engineRef.current = engine;
     return () => {
       engine.setMotionStateListener(null);
       engine.setCompanionStateListener(null);
       engine.setInteractionListener(null);
+      engine.setCharacterScaleListener(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -201,6 +231,79 @@ export function App() {
   useEffect(() => {
     engineRef.current?.setProceduralIdleEnabled(idleEnabled);
   }, [idleEnabled]);
+
+  useEffect(() => {
+    engineRef.current?.setCharacterScale(characterScale);
+  }, [characterScale]);
+
+  useEffect(() => {
+    if (!IS_TAURI) return;
+    let active = true;
+    void getOverlayCapabilities().then((caps) => {
+      if (active) setOverlayCaps(caps);
+    });
+
+    let unlisten: (() => void) | null = null;
+    void subscribeOverlayTrayEvents({
+      onToggleControls: () => setControlsVisible((v) => !v),
+      onSetClickThrough: (enabled) => setClickThroughEnabled(enabled),
+      onSetAlwaysOnTop: (enabled) => setAlwaysOnTop(enabled),
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!IS_TAURI) return;
+    let lastSig = "";
+
+    const syncRegions = () => {
+      const regions: ScreenRect[] = [];
+      const charRect = engineRef.current?.getCharacterScreenRect(20);
+      if (charRect && charRect.width > 0 && charRect.height > 0) {
+        regions.push(charRect);
+      }
+
+      const interactiveEls = document.querySelectorAll<HTMLElement>(
+        '[data-overlay-interactive="true"]'
+      );
+      interactiveEls.forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          regions.push({
+            x: Math.floor(rect.left),
+            y: Math.floor(rect.top),
+            width: Math.ceil(rect.width),
+            height: Math.ceil(rect.height),
+          });
+        }
+      });
+
+      const sig = regions
+        .map((r) => `${r.x},${r.y},${r.width},${r.height}`)
+        .join("|");
+      if (sig === lastSig) return;
+      lastSig = sig;
+      void setInteractiveRegions(regions);
+    };
+
+    syncRegions();
+    const timer = window.setInterval(syncRegions, 100);
+    window.addEventListener("resize", syncRegions);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("resize", syncRegions);
+    };
+  }, [controlsVisible, railOpen, panelOpen, panelTab, errorMsg, activeInfo]);
 
   useEffect(() => {
     engineRef.current?.setShaderSettings(shaderSettings);
@@ -391,7 +494,7 @@ export function App() {
 
   return (
     <div
-      className={`viewport-shell backdrop-${backdrop}`}
+      className={`viewport-shell backdrop-${backdrop}${IS_TAURI ? " tauri-overlay" : ""}`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -408,13 +511,18 @@ export function App() {
       />
 
       {/* Left Character Rail */}
-      <aside className={`hud-panel char-rail ${railOpen ? "open" : "collapsed"}`}>
-        <div className="rail-header">
-          <div className="brand-title">
-            <span className="brand-dot" />
-            <span>Gacha Models</span>
-          </div>
-          <div className="rail-actions">
+      {controlsVisible && (
+        <FloatingHudWindow
+          id="characters"
+          title="Gacha Models"
+          className="char-rail"
+          defaultPos={{ x: 16, y: 16 }}
+          defaultSize={{ width: 276, height: 420 }}
+          minWidth={210}
+          minHeight={140}
+          collapsed={!railOpen}
+          onToggleCollapse={() => setRailOpen((v) => !v)}
+          headerExtra={
             <button
               type="button"
               className="icon-btn"
@@ -423,18 +531,8 @@ export function App() {
             >
               ↻
             </button>
-            <button
-              type="button"
-              className="icon-btn"
-              title={railOpen ? "Collapse character list" : "Expand character list"}
-              onClick={() => setRailOpen((v) => !v)}
-            >
-              {railOpen ? "‹" : "›"}
-            </button>
-          </div>
-        </div>
-
-        {railOpen && (
+          }
+        >
           <div className="rail-body">
             {catalogLoading ? (
               <div className="empty-state">Loading local catalog…</div>
@@ -495,11 +593,26 @@ export function App() {
               </ul>
             )}
           </div>
-        )}
-      </aside>
+        </FloatingHudWindow>
+      )}
 
       {/* Top-Right Controls Bar */}
-      <header className="hud-panel toolbar">
+      {controlsVisible && (
+        <FloatingHudWindow
+          id="toolbar"
+          title="Controls"
+          className="toolbar-window"
+          defaultPos={{
+            x: typeof window !== "undefined" ? Math.max(308, window.innerWidth - 780) : 320,
+            y: 16,
+          }}
+          defaultSize={{ width: 760 }}
+          minWidth={280}
+          minHeight={88}
+          collapsed={toolbarCollapsed}
+          onToggleCollapse={() => setToolbarCollapsed((v) => !v)}
+        >
+          <div className="toolbar">
         <div className="tool-group" role="group" aria-label="Camera Presets">
           <span className="group-label">Cam</span>
           <button type="button" className="pill-btn" onClick={() => handleCameraPreset("full")}>
@@ -595,11 +708,38 @@ export function App() {
           >
             Inspector
           </button>
+          {IS_TAURI && (
+            <button
+              type="button"
+              className="pill-btn"
+              title="Collapse HUD to minimal overlay pill"
+              onClick={() => setControlsVisible(false)}
+            >
+              Hide HUD
+            </button>
+          )}
         </div>
-      </header>
+        </div>
+        </FloatingHudWindow>
+      )}
 
       {/* Bottom-Center Motion Bar */}
-      <div className="hud-panel motion-bar">
+      {controlsVisible && (
+        <FloatingHudWindow
+          id="motion"
+          title="Motion"
+          className="motion-window"
+          defaultPos={{
+            x: 16,
+            y: typeof window !== "undefined" ? Math.max(16, window.innerHeight - 96) : 680,
+          }}
+          defaultSize={{ width: 420 }}
+          minWidth={240}
+          minHeight={82}
+          collapsed={motionCollapsed}
+          onToggleCollapse={() => setMotionCollapsed((v) => !v)}
+        >
+          <div className="motion-bar">
         <button
           type="button"
           className="pill-btn"
@@ -671,11 +811,26 @@ export function App() {
             {idleEnabled ? "Procedural Idle active" : "Idle paused"} · Drop .vmd / .bvmd anywhere
           </span>
         )}
-      </div>
+          </div>
+        </FloatingHudWindow>
+      )}
 
       {/* Bottom-Right Expressions & Model Info Panel */}
-      {panelOpen && activeInfo && (
-        <section className="hud-panel inspector-card">
+      {controlsVisible && panelOpen && activeInfo && (
+        <FloatingHudWindow
+          id="inspector"
+          title={activeInfo.entry.name}
+          className="inspector-card"
+          defaultPos={{
+            x: typeof window !== "undefined" ? Math.max(16, window.innerWidth - 344) : 920,
+            y: typeof window !== "undefined" ? Math.max(110, window.innerHeight - 540) : 220,
+          }}
+          defaultSize={{ width: 328, height: 520 }}
+          minWidth={260}
+          minHeight={180}
+          collapsed={inspectorCollapsed}
+          onToggleCollapse={() => setInspectorCollapsed((v) => !v)}
+        >
           <div className="inspector-head">
             <div>
               <h2>{activeInfo.entry.name}</h2>
@@ -773,6 +928,71 @@ export function App() {
                   Reset Pos
                 </button>
               </div>
+
+              <div className="slider-row" style={{ marginTop: "8px" }}>
+                <div className="slider-head">
+                  <span title="Uniform character scale (or hold Ctrl + move mouse)">
+                    Character Scale
+                  </span>
+                  <span className="slider-val">{characterScale.toFixed(2)}×</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.35}
+                  max={2.5}
+                  step={0.05}
+                  value={characterScale}
+                  onChange={(e) => setCharacterScale(Number(e.target.value))}
+                />
+              </div>
+
+              {IS_TAURI && (
+                <>
+                  <div className="shader-subhead">
+                    Desktop Overlay ({overlayCaps.backend})
+                  </div>
+                  <div className="companion-toggles">
+                    <button
+                      type="button"
+                      className={`pill-btn ${clickThroughEnabled ? "active" : ""}`}
+                      disabled={!overlayCaps.supportsClickThrough}
+                      onClick={() => {
+                        const next = !clickThroughEnabled;
+                        setClickThroughEnabled(next);
+                        void setNativeClickThrough(next);
+                      }}
+                    >
+                      Click-Through {clickThroughEnabled ? "ON" : "OFF"}
+                    </button>
+                    <button
+                      type="button"
+                      className={`pill-btn ${alwaysOnTop ? "active" : ""}`}
+                      disabled={!overlayCaps.supportsAlwaysOnTop}
+                      onClick={() => {
+                        const next = !alwaysOnTop;
+                        setAlwaysOnTop(next);
+                        void setNativeAlwaysOnTop(next);
+                      }}
+                    >
+                      Always on Top {alwaysOnTop ? "ON" : "OFF"}
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => setControlsVisible(false)}
+                    >
+                      Hide HUD
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => void quitOverlayApp()}
+                    >
+                      Quit
+                    </button>
+                  </div>
+                </>
+              )}
 
               <div className="shader-subhead">Test Part Reactions</div>
               <div className="preset-grid">
@@ -1327,7 +1547,7 @@ export function App() {
               </div>
             </>
           )}
-        </section>
+        </FloatingHudWindow>
       )}
 
       {/* Drag & Drop Motion Overlay */}
@@ -1356,9 +1576,47 @@ export function App() {
         </div>
       )}
 
+      {/* Minimal Overlay Pill when HUD is hidden in Tauri mode */}
+      {IS_TAURI && !controlsVisible && (
+        <div data-overlay-interactive="true" className="hud-panel overlay-pill">
+          <button
+            type="button"
+            className="pill-btn active"
+            onClick={() => setControlsVisible(true)}
+          >
+            Show Controls
+          </button>
+          {overlayCaps.supportsClickThrough && (
+            <button
+              type="button"
+              className={`pill-btn ${clickThroughEnabled ? "active" : ""}`}
+              onClick={() => {
+                const next = !clickThroughEnabled;
+                setClickThroughEnabled(next);
+                void setNativeClickThrough(next);
+              }}
+            >
+              {clickThroughEnabled ? "Click-Through ON" : "Click-Through OFF"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            title="Quit companion"
+            onClick={() => void quitOverlayApp()}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Error Toast */}
       {errorMsg && (
-        <div className="hud-panel error-banner" role="alert">
+        <div
+          data-overlay-interactive="true"
+          className="hud-panel error-banner"
+          role="alert"
+        >
           <span>{errorMsg}</span>
           <button
             type="button"

@@ -51,6 +51,11 @@ body,
   background-position: 0 0, 0 12px, 12px -12px, -12px 0;
 }
 
+.viewport-shell.tauri-overlay.backdrop-transparent {
+  background-color: transparent;
+  background-image: none;
+}
+
 .viewer-canvas {
   display: block;
   width: 100%;
@@ -68,57 +73,177 @@ body,
   box-shadow: var(--shadow);
 }
 
-/* Left Character Rail */
-.char-rail {
+/* Floating Draggable / Resizable / Collapsible HUD Windows */
+.floating-window {
   position: absolute;
-  top: 16px;
-  left: 16px;
-  width: 276px;
-  max-height: calc(100vh - 96px);
   display: flex;
   flex-direction: column;
   z-index: 10;
-  transition: width 180ms ease;
+  overflow: visible;
+  min-height: 30px;
 }
 
-.char-rail.collapsed {
-  width: auto;
+.floating-window.is-moving {
+  z-index: 25;
 }
 
-.rail-header {
+.floating-window.is-collapsed {
+  border-radius: 10px;
+}
+
+.floating-window-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 8px 4px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
 }
 
-.brand-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
+.floating-window.is-collapsed .floating-window-bar {
+  border-bottom: none;
+}
+
+.floating-window.is-moving .floating-window-bar {
+  cursor: grabbing;
+}
+
+.floating-window-title {
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
+  color: var(--panel-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.brand-dot {
-  width: 8px;
-  height: 8px;
+.floating-window-grip {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 18px;
+}
+
+.grip-bar {
+  width: 36px;
+  height: 4px;
   border-radius: 999px;
-  background: var(--accent);
-  box-shadow: 0 0 10px var(--accent);
+  background: rgba(255, 255, 255, 0.24);
+  transition: background 120ms ease;
 }
 
-.rail-actions {
+.floating-window-bar:hover .grip-bar {
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.floating-window-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+}
+
+.collapse-btn {
+  width: 26px;
+  height: 22px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.floating-window-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.resize-handle {
+  position: absolute;
+  z-index: 3;
+}
+
+.resize-n {
+  top: -3px;
+  left: 8px;
+  right: 8px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.resize-s {
+  bottom: -3px;
+  left: 8px;
+  right: 8px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.resize-e {
+  top: 8px;
+  bottom: 8px;
+  right: -3px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.resize-w {
+  top: 8px;
+  bottom: 8px;
+  left: -3px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.resize-ne {
+  top: -4px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  cursor: nesw-resize;
+}
+
+.resize-nw {
+  top: -4px;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  cursor: nwse-resize;
+}
+
+.resize-se {
+  bottom: -4px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  cursor: nwse-resize;
+}
+
+.resize-sw {
+  bottom: -4px;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  cursor: nesw-resize;
+}
+
+/* Left Character Rail */
+.char-rail {
+  max-height: calc(100vh - 32px);
 }
 
 .rail-body {
-  padding: 4px 10px 10px;
+  padding: 6px 10px 10px;
   overflow-y: auto;
+  flex: 1;
+  min-height: 0;
 }
 
 .char-list {
@@ -245,16 +370,12 @@ body,
 
 /* Toolbar */
 .toolbar {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  padding: 6px 10px;
+  padding: 8px 10px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  max-width: calc(100vw - 320px);
-  z-index: 10;
+  overflow-y: auto;
 }
 
 .tool-group {
@@ -318,15 +439,12 @@ body,
 
 /* Bottom-Center Motion Bar */
 .motion-bar {
-  position: absolute;
-  left: 16px;
-  bottom: 16px;
-  padding: 7px 12px;
+  padding: 8px 12px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  max-width: calc(100vw - 370px);
-  z-index: 10;
+  overflow-y: auto;
 }
 
 .motion-name {
@@ -370,18 +488,12 @@ body,
 }
 
 /* Bottom-Right Inspector & Morph Playground */
-.inspector-card {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  width: 328px;
-  max-height: calc(100vh - 96px);
-  padding: 12px 14px;
+.inspector-card .floating-window-body {
+  padding: 10px 14px 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  overflow: hidden;
-  z-index: 10;
+  overflow-y: auto;
 }
 
 .inspector-head {
@@ -759,4 +871,15 @@ body,
 .interaction-meta {
   color: rgba(203, 213, 225, 0.78);
   white-space: nowrap;
+}
+
+.overlay-pill {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  z-index: 20;
 }
