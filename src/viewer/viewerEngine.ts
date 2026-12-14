@@ -46,6 +46,13 @@ import type {
   ModelStats,
   MotionPlaybackState,
 } from "./types";
+import {
+  createSharedUniformState,
+  DEFAULT_WUWA_SHADER_SETTINGS,
+  updateSharedUniformState,
+  type WuWaShaderSettings,
+  type WuWaSharedUniformState,
+} from "./wuwaToonPlugin";
 
 interface CameraPose {
   alpha: number;
@@ -82,11 +89,13 @@ export class ViewerEngine {
   private readonly _engine: Engine;
   private readonly _scene: Scene;
   private readonly _camera: ArcRotateCamera;
+  private readonly _dirLight: DirectionalLight;
   private readonly _shadowGenerator: ShadowGenerator;
   private readonly _shadowGround: Mesh;
   private readonly _shadowMaterial: ShadowOnlyMaterial;
   private readonly _adapters: CharacterAdapter[];
   private readonly _idleController = new ProceduralIdleController();
+  private readonly _sharedShaderState: WuWaSharedUniformState;
   private readonly _resizeObserver: ResizeObserver;
   private readonly _renderObserver: Observer<Scene>;
   private readonly _pointerObserver: Observer<PointerInfoPre>;
@@ -113,6 +122,7 @@ export class ViewerEngine {
   private _disposed = false;
   private _wireframe = false;
   private _outlinesEnabled = true;
+  private _shaderSettings: WuWaShaderSettings = { ...DEFAULT_WUWA_SHADER_SETTINGS };
   private _lastFrameTimestampMs = performance.now();
 
   public constructor(canvas: HTMLCanvasElement) {
@@ -179,6 +189,7 @@ export class ViewerEngine {
     dirLight.orthoBottom = -4;
     dirLight.orthoLeft = -12;
     dirLight.orthoRight = 12;
+    this._dirLight = dirLight;
 
     this._shadowGenerator = new ShadowGenerator(1024, dirLight);
     this._shadowGenerator.usePercentageCloserFiltering = true;
@@ -198,7 +209,14 @@ export class ViewerEngine {
     this._shadowMaterial.alpha = 0.34;
     this._shadowGround.material = this._shadowMaterial;
 
-    this._adapters = [new MmdCharacterAdapter()];
+    this._sharedShaderState = createSharedUniformState(this._shaderSettings);
+    this._syncLightFromSharedState();
+    this._adapters = [
+      new MmdCharacterAdapter(
+        this._sharedShaderState,
+        () => this._shaderSettings.mode
+      ),
+    ];
 
     this.setBackdrop("dark");
 
@@ -275,6 +293,24 @@ export class ViewerEngine {
   public setOutlinesEnabled(enabled: boolean): void {
     this._outlinesEnabled = enabled;
     this._activeCharacter?.setOutlinesEnabled(enabled);
+  }
+
+  public setShaderSettings(settings: WuWaShaderSettings): void {
+    this._shaderSettings = { ...settings };
+    updateSharedUniformState(this._sharedShaderState, this._shaderSettings);
+    this._syncLightFromSharedState();
+    this._activeCharacter?.setShaderMode(this._shaderSettings.mode);
+    this._activeCharacter?.setOutlineWidthScale(this._shaderSettings.outlineWidth);
+  }
+
+  private _syncLightFromSharedState(): void {
+    const dir = this._sharedShaderState.lightDir;
+    this._dirLight.direction.copyFromFloats(-dir.x, -dir.y, -dir.z);
+    this._dirLight.position.copyFromFloats(
+      dir.x * 24,
+      Math.max(4, dir.y * 24 + 8),
+      dir.z * 24
+    );
   }
 
   public setProceduralIdleEnabled(enabled: boolean): void {
@@ -500,6 +536,8 @@ export class ViewerEngine {
 
     nextHandle.setWireframe(this._wireframe);
     nextHandle.setOutlinesEnabled(this._outlinesEnabled);
+    nextHandle.setShaderMode(this._shaderSettings.mode);
+    nextHandle.setOutlineWidthScale(this._shaderSettings.outlineWidth);
 
     this._attachActiveMmdModel();
 

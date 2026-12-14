@@ -2,6 +2,7 @@ import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import { _TGATextureLoader } from "@babylonjs/core/Materials/Textures/Loaders/tgaTextureLoader";
 import { registerTextureLoader } from "@babylonjs/core/Materials/Textures/Loaders/textureLoaderManager";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
+import type { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Material } from "@babylonjs/core/Materials/material";
 import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
@@ -23,6 +24,15 @@ import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
 import type { CharacterAdapter, CharacterBounds, LoadedCharacterHandle, ModelStats } from "./types";
+import { WuWaAuxTextureResolver } from "./wuwaAuxDiscovery";
+import {
+  applyOutlineWidthScale,
+  createSharedUniformState,
+  DEFAULT_WUWA_SHADER_SETTINGS,
+  type ShaderMode,
+  type WuWaSharedUniformState,
+  WuWaToonMaterialPlugin,
+} from "./wuwaToonPlugin";
 
 let loadersRegistered = false;
 const sdefInjectedEngines = new WeakSet<AbstractEngine>();
@@ -125,6 +135,9 @@ class MmdCharacterHandle implements LoadedCharacterHandle {
   private readonly _modelMesh: MmdMesh;
   private readonly _materials: Material[];
   private readonly _initialOutlines: boolean[];
+  private readonly _initialOutlineWidths: number[];
+  private readonly _toonPlugins: WuWaToonMaterialPlugin[];
+  private readonly _auxTextures: Texture[];
   private readonly _localMin: Vector3;
   private readonly _localMax: Vector3;
   private _disposed = false;
@@ -136,6 +149,8 @@ class MmdCharacterHandle implements LoadedCharacterHandle {
     modelMesh: MmdMesh,
     meshes: AbstractMesh[],
     materials: Material[],
+    toonPlugins: WuWaToonMaterialPlugin[],
+    auxTextures: Texture[],
     stats: ModelStats,
     localBounds: { min: Vector3; max: Vector3 }
   ) {
@@ -148,6 +163,12 @@ class MmdCharacterHandle implements LoadedCharacterHandle {
     this._initialOutlines = materials.map((mat) =>
       Boolean((mat as MmdStandardMaterial).renderOutline)
     );
+    this._initialOutlineWidths = materials.map((mat) => {
+      const w = (mat as MmdStandardMaterial).outlineWidth;
+      return typeof w === "number" ? w : 0.01;
+    });
+    this._toonPlugins = toonPlugins;
+    this._auxTextures = auxTextures;
     this.stats = stats;
     this._localMin = localBounds.min;
     this._localMax = localBounds.max;
@@ -196,6 +217,21 @@ class MmdCharacterHandle implements LoadedCharacterHandle {
         mat.renderOutline = enabled ? this._initialOutlines[i] : false;
       }
     }
+  }
+
+  public setShaderMode(mode: ShaderMode): void {
+    const enabled = mode === "toon";
+    for (const plugin of this._toonPlugins) {
+      plugin.isEnabled = enabled;
+    }
+  }
+
+  public setOutlineWidthScale(scale: number): void {
+    applyOutlineWidthScale(
+      this._materials as MmdStandardMaterial[],
+      this._initialOutlineWidths,
+      scale
+    );
   }
 
   public dispose(): void {
@@ -257,6 +293,10 @@ class MmdCharacterHandle implements LoadedCharacterHandle {
       mat.dispose(true, false);
     }
 
+    for (const auxTex of this._auxTextures) {
+      auxTex.dispose();
+    }
+
     const metadata = this._modelMesh.metadata;
     metadata?.skeleton?.dispose();
 
@@ -282,7 +322,17 @@ class MmdCharacterHandle implements LoadedCharacterHandle {
  */
 export class MmdCharacterAdapter implements CharacterAdapter {
   public readonly supportedFormats = ["pmx", "bpmx"] as const;
-  private readonly _materialBuilder = createStandardMaterialBuilder();
+  private readonly _sharedShaderState: WuWaSharedUniformState;
+  private readonly _getShaderMode: () => ShaderMode;
+
+  public constructor(
+    sharedShaderState?: WuWaSharedUniformState,
+    getShaderMode?: () => ShaderMode
+  ) {
+    this._sharedShaderState =
+      sharedShaderState ?? createSharedUniformState(DEFAULT_WUWA_SHADER_SETTINGS);
+    this._getShaderMode = getShaderMode ?? (() => "toon");
+  }
 
   public async load(
     scene: Scene,
@@ -303,6 +353,10 @@ export class MmdCharacterAdapter implements CharacterAdapter {
     const fileName =
       lastSlash >= 0 ? encodedModelPath.slice(lastSlash + 1) : encodedModelPath;
 
+    // Create a fresh material builder per load so babylon-mmd's internal texture
+    // loader cache never wedges or collides across rapid character switches.
+    const materialBuilder = createStandardMaterialBuilder();
+
     const container = await LoadAssetContainerAsync(fileName, scene, {
       rootUrl,
       onProgress: (event) => {
@@ -312,7 +366,7 @@ export class MmdCharacterAdapter implements CharacterAdapter {
       },
       pluginOptions: {
         mmdmodel: {
-          materialBuilder: this._materialBuilder,
+          materialBuilder,
           buildSkeleton: !entry.exception,
           buildMorph: !entry.exception,
           loggingEnabled: false,
@@ -339,6 +393,34 @@ export class MmdCharacterAdapter implements CharacterAdapter {
     const meshes = [...modelMesh.metadata.meshes];
     const materials = [...modelMesh.metadata.materials];
 
+    const auxResolver = new WuWaAuxTextureResolver(scene, entry, rootUrl);
+    const shaderEnabled = this._getShaderMode() === "toon";
+    const toonPlugins: WuWaToonMaterialPlugin[] = [];
+    let auxBoundCount = 0;
+
+    for (const mat of materials) {
+      const mmdMat = mat as MmdStandardMaterial;
+      const auxMaps = auxResolver.resolveForMaterial(mmdMat);
+      if (
+        auxMaps.normal ||
+        auxMaps.id ||
+        auxMaps.hairMask ||
+        auxMaps.lightDetail ||
+        auxMaps.skinLut
+      ) {
+        auxBoundCount += 1;
+      }
+      const plugin = new WuWaToonMaterialPlugin(
+        mmdMat,
+        auxMaps,
+        this._sharedShaderState,
+        shaderEnabled
+      );
+      toonPlugins.push(plugin);
+    }
+
+    const auxTextures = auxResolver.getLoadedTextures();
+
     // Keep meshes pickable for Phase 3 raycast hitboxes; avoid phoshco-model-viewer's global freeze.
     let vertexCount = 0;
     for (const mesh of meshes) {
@@ -362,6 +444,7 @@ export class MmdCharacterAdapter implements CharacterAdapter {
       morphCount,
       format: entry.format.toUpperCase(),
       loadMs,
+      auxBoundCount,
     };
 
     return new MmdCharacterHandle(
@@ -371,6 +454,8 @@ export class MmdCharacterAdapter implements CharacterAdapter {
       modelMesh,
       meshes,
       materials,
+      toonPlugins,
+      auxTextures,
       stats,
       localBounds
     );

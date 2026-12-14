@@ -17,6 +17,10 @@ import type {
   MotionPlaybackState,
 } from "./viewer/types";
 import { type LoadedCharacterInfo, ViewerEngine } from "./viewer/viewerEngine";
+import {
+  DEFAULT_WUWA_SHADER_SETTINGS,
+  type WuWaShaderSettings,
+} from "./viewer/wuwaToonPlugin";
 
 const ASSETS_BASE_URL = "/assets-store";
 
@@ -81,7 +85,7 @@ export function App() {
 
   const [railOpen, setRailOpen] = useState(true);
   const [panelOpen, setPanelOpen] = useState(true);
-  const [panelTab, setPanelTab] = useState<"expressions" | "info">("expressions");
+  const [panelTab, setPanelTab] = useState<"expressions" | "shader" | "info">("shader");
 
   const [backdrop, setBackdrop] = useState<BackdropMode>("dark");
   const [outlinesEnabled, setOutlinesEnabled] = useState(true);
@@ -89,6 +93,9 @@ export function App() {
   const [physicsEnabled, setPhysicsEnabled] = useState(false);
   const [physicsBusy, setPhysicsBusy] = useState(false);
   const [idleEnabled, setIdleEnabled] = useState(true);
+  const [shaderSettings, setShaderSettings] = useState<WuWaShaderSettings>(
+    () => ({ ...DEFAULT_WUWA_SHADER_SETTINGS })
+  );
 
   const [motionState, setMotionState] =
     useState<MotionPlaybackState>(INITIAL_MOTION_STATE);
@@ -163,6 +170,10 @@ export function App() {
   useEffect(() => {
     engineRef.current?.setProceduralIdleEnabled(idleEnabled);
   }, [idleEnabled]);
+
+  useEffect(() => {
+    engineRef.current?.setShaderSettings(shaderSettings);
+  }, [shaderSettings]);
 
   const selectedEntry = useMemo(
     () => catalog.find((entry) => entry.id === selectedId) ?? null,
@@ -471,6 +482,30 @@ export function App() {
 
         <div className="divider" />
 
+        <div className="tool-group" role="group" aria-label="Shader Mode">
+          <span className="group-label">Shader</span>
+          <button
+            type="button"
+            className={`pill-btn ${shaderSettings.mode === "toon" ? "active" : ""}`}
+            onClick={() =>
+              setShaderSettings((prev) => ({ ...prev, mode: "toon" }))
+            }
+          >
+            WuWa Toon
+          </button>
+          <button
+            type="button"
+            className={`pill-btn ${shaderSettings.mode === "raw" ? "active" : ""}`}
+            onClick={() =>
+              setShaderSettings((prev) => ({ ...prev, mode: "raw" }))
+            }
+          >
+            Raw MMD
+          </button>
+        </div>
+
+        <div className="divider" />
+
         <div className="tool-group" role="group" aria-label="Simulation & Render">
           <button
             type="button"
@@ -600,6 +635,13 @@ export function App() {
             <div className="tab-switch">
               <button
                 type="button"
+                className={`pill-btn ${panelTab === "shader" ? "active" : ""}`}
+                onClick={() => setPanelTab("shader")}
+              >
+                Shader
+              </button>
+              <button
+                type="button"
                 className={`pill-btn ${panelTab === "expressions" ? "active" : ""}`}
                 onClick={() => setPanelTab("expressions")}
               >
@@ -615,7 +657,210 @@ export function App() {
             </div>
           </div>
 
-          {panelTab === "expressions" ? (
+          {panelTab === "shader" ? (
+            <div className="morph-panel">
+              <div className="section-row">
+                <span className="section-label">
+                  WuWa Toon v1 ({activeInfo.stats.auxBoundCount ?? 0}/
+                  {activeInfo.stats.materialCount} mats)
+                </span>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() =>
+                    setShaderSettings({
+                      ...DEFAULT_WUWA_SHADER_SETTINGS,
+                      mode: shaderSettings.mode,
+                    })
+                  }
+                >
+                  Reset
+                </button>
+              </div>
+
+              <div className="shader-sliders">
+                <label className="morph-row">
+                  <span className="morph-label">Light Azimuth</span>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={shaderSettings.lightAzimuthDeg}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        lightAzimuthDeg: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.lightAzimuthDeg}°
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Light Elevation</span>
+                  <input
+                    type="range"
+                    min={-45}
+                    max={85}
+                    step={1}
+                    value={shaderSettings.lightElevationDeg}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        lightElevationDeg: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.lightElevationDeg}°
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Shadow Softness</span>
+                  <input
+                    type="range"
+                    min={0.005}
+                    max={0.35}
+                    step={0.005}
+                    value={shaderSettings.shadowSoftness}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        shadowSoftness: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.shadowSoftness.toFixed(2)}
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Shadow Warmth</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={shaderSettings.shadowWarmth}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        shadowWarmth: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.shadowWarmth.toFixed(2)}
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Back Fill</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.2}
+                    step={0.02}
+                    value={shaderSettings.backFillIntensity}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        backFillIntensity: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.backFillIntensity.toFixed(2)}
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Rim Intensity</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.02}
+                    value={shaderSettings.rimIntensity}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        rimIntensity: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.rimIntensity.toFixed(2)}
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Hair Angel-Ring</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.02}
+                    value={shaderSettings.hairSpecIntensity}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        hairSpecIntensity: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.hairSpecIntensity.toFixed(2)}
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Normal Strength</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.02}
+                    value={shaderSettings.normalStrength}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        normalStrength: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.normalStrength.toFixed(2)}
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Outline Width</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2.5}
+                    step={0.05}
+                    value={shaderSettings.outlineWidth}
+                    onChange={(e) =>
+                      setShaderSettings((prev) => ({
+                        ...prev,
+                        outlineWidth: Number(e.target.value),
+                      }))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.outlineWidth.toFixed(2)}x
+                  </span>
+                </label>
+              </div>
+            </div>
+          ) : panelTab === "expressions" ? (
             <div className="morph-panel">
               <div className="section-row">
                 <span className="section-label">Expressions</span>
@@ -792,7 +1037,11 @@ export function App() {
             <div className="spinner" />
             <span>
               {loadingLabel}
-              {loadPercent !== null ? ` (${loadPercent}%)` : ""}
+              {loadPercent !== null
+                ? loadPercent >= 100
+                  ? " (decoding textures…)"
+                  : ` (${loadPercent}%)`
+                : ""}
             </span>
           </div>
         </div>

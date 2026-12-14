@@ -595,6 +595,12 @@ body,
   white-space: nowrap;
 }
 
+.shader-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* Overlays */
 .drop-overlay {
   position: absolute;

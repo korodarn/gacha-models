@@ -5,6 +5,7 @@ import type { Scene } from "@babylonjs/core/scene";
 import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
+import type { ShaderMode } from "./wuwaToonPlugin";
 
 export type BackdropMode = "dark" | "light" | "transparent";
 export type CameraPreset = "full" | "upper" | "face" | "reset";
@@ -36,6 +37,7 @@ export interface ModelStats {
   morphCount: number;
   format: string;
   loadMs: number;
+  auxBoundCount?: number;
 }
 
 export interface CharacterBounds {
@@ -56,6 +58,8 @@ export interface LoadedCharacterHandle {
   getMorphNames(): string[];
   setWireframe(enabled: boolean): void;
   setOutlinesEnabled(enabled: boolean): void;
+  setShaderMode(mode: ShaderMode): void;
+  setOutlineWidthScale(scale: number): void;
   dispose(): void;
 }
 
