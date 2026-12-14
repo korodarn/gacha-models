@@ -613,11 +613,15 @@ export class MmdCharacterAdapter implements CharacterAdapter {
       }
 
       const eyeThroughHairEntries: EyeThroughHairSubMeshEntry[] = [];
+      const isSubMeshParkedBehindFace = (subMesh: SubMesh): boolean =>
+        subMesh.getBoundingInfo().boundingBox.center.z > 0.05;
+
       for (const mesh of meshes) {
         if (!mesh.subMeshes || mesh.subMeshes.length === 0) continue;
         if (mesh.material instanceof MultiMaterial) {
           const multiMat = mesh.material;
           for (const subMesh of mesh.subMeshes) {
+            if (isSubMeshParkedBehindFace(subMesh)) continue;
             const srcMat = multiMat.subMaterials[subMesh.materialIndex] as
               | MmdStandardMaterial
               | null
@@ -640,6 +644,7 @@ export class MmdCharacterAdapter implements CharacterAdapter {
           const ghostMat = ghostMaterialBySource.get(srcMat);
           if (ghostMat) {
             for (const subMesh of mesh.subMeshes) {
+              if (isSubMeshParkedBehindFace(subMesh)) continue;
               eyeThroughHairEntries.push({
                 mesh,
                 subMesh,

@@ -101,8 +101,10 @@ export function isWuWaEyeThroughHairMaterial(
   stem: string | null
 ): boolean {
   const matLower = materialName.trim().toLowerCase();
-  // Exclude sclera/eyewhite and non-eye facial overlays so bangs don't get white patches.
+  const stemLower = (stem ?? "").toLowerCase();
+  // Exclude sclera/eyewhite and parked morph overlays (e.g. yan.png / eye +) so bangs don't get grey/white patches.
   if (
+    stemLower === "yan" ||
     /(?:^|[^a-z])(eyewhite|sclera|bai\d*|cheek|face\+|bqb)(?:[^a-z]|$)|白目|^白$/.test(
       matLower
     )
@@ -116,7 +118,6 @@ export function isWuWaEyeThroughHairMaterial(
   ) {
     return true;
   }
-  const stemLower = (stem ?? "").toLowerCase();
   if (/(?:^|[^a-z])(eyehi|eye_d)(?:[^a-z]|$)/.test(stemLower)) {
     return true;
   }
