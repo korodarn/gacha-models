@@ -1,0 +1,26 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Logs & local environment
+*.log
+.env
+.env.*.local
+*.local
+
+# Reference repos & local pulled/generated assets (keep assets/icon.svg tracked)
+references/
+assets/catalog.json
+assets/originals/
+assets/variants/
+assets/motions/
+assets/requests/
+
+# Desktop shell (Phase 3)
+src-tauri/target/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

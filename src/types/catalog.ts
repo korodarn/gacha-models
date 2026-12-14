@@ -1,0 +1,47 @@
+export type AuxTextureSlot =
+  | "normal"
+  | "id"
+  | "hairMask"
+  | "het"
+  | "lightDetail"
+  | "skinLut"
+  | "other";
+
+export interface AuxTextureEntry {
+  slot: AuxTextureSlot;
+  /** Path relative to the character's model/ directory (e.g. "AONMPB/T_..._N.png"). */
+  relativePath: string;
+  filename: string;
+}
+
+export interface CharacterCatalogEntry {
+  id: string;
+  upstreamId: number;
+  game: "wuwa" | "nte" | "ake" | "mongil";
+  slug: string;
+  name: string;
+  isSkin: boolean;
+  baseCharacterName?: string;
+  element: string;
+  weaponType: string;
+  gender: string;
+  rarity: number;
+  format: "pmx" | "bpmx" | "glb";
+  /** Path relative to GACHA_ASSETS_ROOT (e.g. "originals/wuwa/yangyang/model/Yangyang.pmx"). */
+  modelPath: string;
+  /** Path relative to GACHA_ASSETS_ROOT (e.g. "originals/wuwa/yangyang/portrait.png"). */
+  portraitPath?: string;
+  auxTextures: AuxTextureEntry[];
+  exception?: boolean;
+  source: {
+    repo: string;
+    directory: string;
+    pulledAt: string;
+  };
+}
+
+export interface AssetCatalog {
+  schemaVersion: 1;
+  generatedAt: string;
+  characters: CharacterCatalogEntry[];
+}
