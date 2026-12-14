@@ -153,9 +153,6 @@ function assetStorePlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), assetStorePlugin()],
-  optimizeDeps: {
-    exclude: ["babylon-mmd"],
-  },
   server: {
     host: "127.0.0.1",
     port: 5173,

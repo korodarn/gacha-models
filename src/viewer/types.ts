@@ -2,11 +2,31 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
+import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
 
 export type BackdropMode = "dark" | "light" | "transparent";
 export type CameraPreset = "full" | "upper" | "face" | "reset";
+
+export type ExpressionPresetId =
+  | "neutral"
+  | "happy"
+  | "shy"
+  | "surprised"
+  | "wink"
+  | "angry"
+  | "sad";
+
+export interface MotionPlaybackState {
+  hasMotion: boolean;
+  name: string | null;
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  speed: number;
+  loop: boolean;
+}
 
 export interface ModelStats {
   meshCount: number;
@@ -30,6 +50,7 @@ export interface LoadedCharacterHandle {
   readonly rootNode: TransformNode;
   readonly meshes: AbstractMesh[];
   readonly stats: ModelStats;
+  getMmdMesh(): MmdMesh | null;
   getBounds(): CharacterBounds;
   getBoneNames(): string[];
   getMorphNames(): string[];

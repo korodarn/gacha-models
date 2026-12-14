@@ -1,7 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type DragEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { AssetCatalog, AuxTextureSlot, CharacterCatalogEntry } from "./types/catalog";
-import type { BackdropMode, CameraPreset } from "./viewer/types";
+import { EXPRESSION_PRESETS, VOWEL_VISEMES } from "./viewer/expressions";
+import type {
+  BackdropMode,
+  CameraPreset,
+  ExpressionPresetId,
+  MotionPlaybackState,
+} from "./viewer/types";
 import { type LoadedCharacterInfo, ViewerEngine } from "./viewer/viewerEngine";
 
 const ASSETS_BASE_URL = "/assets-store";
@@ -26,6 +40,16 @@ const AUX_SLOT_ORDER: AuxTextureSlot[] = [
   "other",
 ];
 
+const INITIAL_MOTION_STATE: MotionPlaybackState = {
+  hasMotion: false,
+  name: null,
+  isPlaying: false,
+  currentTime: 0,
+  duration: 0,
+  speed: 1,
+  loop: true,
+};
+
 function encodeStorePath(relPath: string): string {
   return (
     ASSETS_BASE_URL +
@@ -38,9 +62,17 @@ function encodeStorePath(relPath: string): string {
   );
 }
 
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<ViewerEngine | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [catalog, setCatalog] = useState<CharacterCatalogEntry[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -48,10 +80,23 @@ export function App() {
   const [activeInfo, setActiveInfo] = useState<LoadedCharacterInfo | null>(null);
 
   const [railOpen, setRailOpen] = useState(true);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [panelTab, setPanelTab] = useState<"expressions" | "info">("expressions");
+
   const [backdrop, setBackdrop] = useState<BackdropMode>("dark");
   const [outlinesEnabled, setOutlinesEnabled] = useState(true);
   const [wireframe, setWireframe] = useState(false);
+  const [physicsEnabled, setPhysicsEnabled] = useState(false);
+  const [physicsBusy, setPhysicsBusy] = useState(false);
+  const [idleEnabled, setIdleEnabled] = useState(true);
+
+  const [motionState, setMotionState] =
+    useState<MotionPlaybackState>(INITIAL_MOTION_STATE);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  const [activePreset, setActivePreset] = useState<ExpressionPresetId>("neutral");
+  const [morphValues, setMorphValues] = useState<Record<string, number>>({});
+  const [morphFilter, setMorphFilter] = useState("");
 
   const [loadingLabel, setLoadingLabel] = useState<string | null>(null);
   const [loadPercent, setLoadPercent] = useState<number | null>(null);
@@ -94,8 +139,10 @@ export function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const engine = new ViewerEngine(canvas);
+    engine.setMotionStateListener(setMotionState);
     engineRef.current = engine;
     return () => {
+      engine.setMotionStateListener(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -113,6 +160,10 @@ export function App() {
     engineRef.current?.setWireframe(wireframe);
   }, [wireframe]);
 
+  useEffect(() => {
+    engineRef.current?.setProceduralIdleEnabled(idleEnabled);
+  }, [idleEnabled]);
+
   const selectedEntry = useMemo(
     () => catalog.find((entry) => entry.id === selectedId) ?? null,
     [catalog, selectedId]
@@ -126,6 +177,8 @@ export function App() {
     setLoadingLabel(`Loading ${selectedEntry.name}…`);
     setLoadPercent(null);
     setErrorMsg(null);
+    setActivePreset("neutral");
+    setMorphValues({});
 
     engine
       .loadCharacter(selectedEntry, ASSETS_BASE_URL, (loaded, total) => {
@@ -135,8 +188,10 @@ export function App() {
         }
       })
       .then((info) => {
-        if (cancelled || !info) return;
-        setActiveInfo(info);
+        if (cancelled) return;
+        if (info) {
+          setActiveInfo(info);
+        }
         setLoadingLabel(null);
         setLoadPercent(null);
       })
@@ -152,8 +207,94 @@ export function App() {
     };
   }, [selectedEntry]);
 
+  const handleTogglePhysics = async () => {
+    const engine = engineRef.current;
+    if (!engine || physicsBusy) return;
+    const next = !physicsEnabled;
+    setPhysicsBusy(true);
+    try {
+      await engine.setPhysicsEnabled(next);
+      setPhysicsEnabled(next);
+    } catch (err) {
+      setErrorMsg(`Physics toggle failed: ${(err as Error).message}`);
+    } finally {
+      setPhysicsBusy(false);
+    }
+  };
+
+  const handleMotionFiles = async (files: FileList | File[]) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const list = Array.from(files).filter((f) => {
+      const lower = f.name.toLowerCase();
+      return lower.endsWith(".vmd") || lower.endsWith(".bvmd");
+    });
+    if (list.length === 0) {
+      setErrorMsg("Please select or drop a .vmd or .bvmd motion file.");
+      return;
+    }
+    try {
+      await engine.loadMotionFiles(list);
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(`Motion load failed: ${(err as Error).message}`);
+    }
+  };
+
+  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      void handleMotionFiles(e.target.files);
+    }
+    e.target.value = "";
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget === e.target) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void handleMotionFiles(e.dataTransfer.files);
+    }
+  };
+
   const handleCameraPreset = (preset: CameraPreset) => {
     engineRef.current?.setCameraPreset(preset, true);
+  };
+
+  const handlePresetClick = (presetId: ExpressionPresetId) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const applied = engine.applyExpressionPreset(presetId);
+    setActivePreset(presetId);
+    setMorphValues(applied);
+  };
+
+  const handleMorphChange = (morphName: string, weight: number) => {
+    engineRef.current?.setMorphWeight(morphName, weight);
+    setMorphValues((prev) => {
+      if (weight <= 0.001) {
+        const next = { ...prev };
+        delete next[morphName];
+        return next;
+      }
+      return { ...prev, [morphName]: weight };
+    });
+  };
+
+  const handleResetMorphs = () => {
+    engineRef.current?.resetMorphs();
+    setActivePreset("neutral");
+    setMorphValues({});
   };
 
   const groupedAux = useMemo(() => {
@@ -167,9 +308,41 @@ export function App() {
     return map;
   }, [activeInfo]);
 
+  const availableVisemes = useMemo(() => {
+    if (!activeInfo) return [];
+    const morphSet = new Set(activeInfo.morphNames);
+    return VOWEL_VISEMES.flatMap((v) => {
+      const match = v.candidates.find((c) => morphSet.has(c));
+      return match ? [{ id: v.id, label: v.label, morphName: match }] : [];
+    });
+  }, [activeInfo]);
+
+  const filteredMorphs = useMemo(() => {
+    if (!activeInfo) return [];
+    const q = morphFilter.trim().toLowerCase();
+    const list = q
+      ? activeInfo.morphNames.filter((name) => name.toLowerCase().includes(q))
+      : activeInfo.morphNames;
+    return list;
+  }, [activeInfo, morphFilter]);
+
   return (
-    <div className={`viewport-shell backdrop-${backdrop}`}>
+    <div
+      className={`viewport-shell backdrop-${backdrop}`}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <canvas ref={canvasRef} className="viewer-canvas" />
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".vmd,.bvmd"
+        multiple
+        hidden
+        onChange={handleFileInputChange}
+      />
 
       {/* Left Character Rail */}
       <aside className={`hud-panel char-rail ${railOpen ? "open" : "collapsed"}`}>
@@ -298,7 +471,22 @@ export function App() {
 
         <div className="divider" />
 
-        <div className="tool-group" role="group" aria-label="Render Toggles">
+        <div className="tool-group" role="group" aria-label="Simulation & Render">
+          <button
+            type="button"
+            className={`pill-btn ${physicsEnabled ? "active" : ""}`}
+            disabled={physicsBusy}
+            onClick={() => void handleTogglePhysics()}
+          >
+            {physicsBusy ? "Physics…" : "Physics"}
+          </button>
+          <button
+            type="button"
+            className={`pill-btn ${idleEnabled ? "active" : ""}`}
+            onClick={() => setIdleEnabled((v) => !v)}
+          >
+            Idle
+          </button>
           <button
             type="button"
             className={`pill-btn ${outlinesEnabled ? "active" : ""}`}
@@ -315,85 +503,286 @@ export function App() {
           </button>
           <button
             type="button"
-            className={`pill-btn ${inspectorOpen ? "active" : ""}`}
-            onClick={() => setInspectorOpen((v) => !v)}
+            className={`pill-btn ${panelOpen ? "active" : ""}`}
+            onClick={() => setPanelOpen((v) => !v)}
           >
-            Model Info
+            Inspector
           </button>
         </div>
       </header>
 
-      {/* Bottom-Right Inspector & Aux Texture Comparison Card */}
-      {inspectorOpen && activeInfo && (
+      {/* Bottom-Center Motion Bar */}
+      <div className="hud-panel motion-bar">
+        <button
+          type="button"
+          className="pill-btn"
+          onClick={() => fileInputRef.current?.click()}
+          title="Load .vmd or .bvmd motion file"
+        >
+          Load Motion
+        </button>
+
+        {motionState.hasMotion ? (
+          <>
+            <button
+              type="button"
+              className="icon-btn"
+              title={motionState.isPlaying ? "Pause" : "Play"}
+              onClick={() => void engineRef.current?.togglePlayPause()}
+            >
+              {motionState.isPlaying ? "❚❚" : "▶"}
+            </button>
+            <span className="motion-name" title={motionState.name ?? undefined}>
+              {motionState.name}
+            </span>
+            <input
+              type="range"
+              className="motion-scrubber"
+              min={0}
+              max={Math.max(0.01, motionState.duration)}
+              step={0.01}
+              value={Math.min(motionState.currentTime, motionState.duration)}
+              onChange={(e) =>
+                void engineRef.current?.seekMotion(Number(e.target.value))
+              }
+            />
+            <span className="motion-time">
+              {formatTime(motionState.currentTime)} / {formatTime(motionState.duration)}
+            </span>
+            <select
+              className="speed-select"
+              aria-label="Playback speed"
+              value={motionState.speed}
+              onChange={(e) =>
+                engineRef.current?.setMotionSpeed(Number(e.target.value))
+              }
+            >
+              <option value={0.25}>0.25x</option>
+              <option value={0.5}>0.5x</option>
+              <option value={1}>1.0x</option>
+              <option value={1.5}>1.5x</option>
+              <option value={2}>2.0x</option>
+            </select>
+            <button
+              type="button"
+              className={`pill-btn ${motionState.loop ? "active" : ""}`}
+              onClick={() => engineRef.current?.setMotionLoop(!motionState.loop)}
+            >
+              Loop
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="Clear motion and return to idle"
+              onClick={() => engineRef.current?.clearMotion()}
+            >
+              ✕
+            </button>
+          </>
+        ) : (
+          <span className="motion-hint">
+            {idleEnabled ? "Procedural Idle active" : "Idle paused"} · Drop .vmd / .bvmd anywhere
+          </span>
+        )}
+      </div>
+
+      {/* Bottom-Right Expressions & Model Info Panel */}
+      {panelOpen && activeInfo && (
         <section className="hud-panel inspector-card">
           <div className="inspector-head">
             <div>
               <h2>{activeInfo.entry.name}</h2>
               <p className="inspector-sub">
-                {activeInfo.entry.source.repo} · {activeInfo.stats.format} ·{" "}
-                {activeInfo.stats.loadMs} ms
+                {activeInfo.stats.format} · {activeInfo.stats.loadMs} ms ·{" "}
+                {physicsEnabled ? "Physics ON" : "Physics OFF"}
               </p>
             </div>
-            <span className="badge badge-rarity">{"★".repeat(activeInfo.entry.rarity)}</span>
-          </div>
-
-          <div className="stats-grid">
-            <div className="stat-cell">
-              <span className="stat-val">{activeInfo.stats.meshCount}</span>
-              <span className="stat-lbl">Meshes</span>
-            </div>
-            <div className="stat-cell">
-              <span className="stat-val">
-                {activeInfo.stats.vertexCount.toLocaleString()}
-              </span>
-              <span className="stat-lbl">Vertices</span>
-            </div>
-            <div className="stat-cell">
-              <span className="stat-val">{activeInfo.stats.materialCount}</span>
-              <span className="stat-lbl">Materials</span>
-            </div>
-            <div className="stat-cell">
-              <span className="stat-val">{activeInfo.stats.boneCount}</span>
-              <span className="stat-lbl">Bones</span>
-            </div>
-            <div className="stat-cell">
-              <span className="stat-val">{activeInfo.stats.morphCount}</span>
-              <span className="stat-lbl">Morphs</span>
+            <div className="tab-switch">
+              <button
+                type="button"
+                className={`pill-btn ${panelTab === "expressions" ? "active" : ""}`}
+                onClick={() => setPanelTab("expressions")}
+              >
+                Morphs
+              </button>
+              <button
+                type="button"
+                className={`pill-btn ${panelTab === "info" ? "active" : ""}`}
+                onClick={() => setPanelTab("info")}
+              >
+                Info
+              </button>
             </div>
           </div>
 
-          <div className="aux-section">
-            <div className="aux-title">
-              <span>Phase 2 Shading Aux Maps</span>
-              <span>{activeInfo.entry.auxTextures.length}</span>
-            </div>
-            {activeInfo.entry.auxTextures.length === 0 ? (
-              <div className="aux-empty">No AONMPB / extra maps indexed</div>
-            ) : (
-              <div className="aux-groups">
-                {AUX_SLOT_ORDER.map((slot) => {
-                  const files = groupedAux.get(slot);
-                  if (!files || files.length === 0) return null;
-                  return (
-                    <details key={slot} className="aux-group">
-                      <summary>
-                        <span>{AUX_SLOT_LABELS[slot]}</span>
-                        <span className="badge">{files.length}</span>
-                      </summary>
-                      <ul>
-                        {files.map((file) => (
-                          <li key={file} title={file}>
-                            {file}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  );
-                })}
+          {panelTab === "expressions" ? (
+            <div className="morph-panel">
+              <div className="section-row">
+                <span className="section-label">Expressions</span>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={handleResetMorphs}
+                >
+                  Reset All
+                </button>
               </div>
-            )}
-          </div>
+
+              <div className="preset-grid">
+                {EXPRESSION_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`pill-btn ${activePreset === preset.id ? "active" : ""}`}
+                    onClick={() => handlePresetClick(preset.id)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              {availableVisemes.length > 0 && (
+                <>
+                  <div className="section-row">
+                    <span className="section-label">Vowel Visemes</span>
+                  </div>
+                  <div className="viseme-grid">
+                    {availableVisemes.map((v) => {
+                      const val = morphValues[v.morphName] ?? 0;
+                      return (
+                        <div key={v.id} className="viseme-cell">
+                          <div className="viseme-top">
+                            <span>{v.label}</span>
+                            <span>{val.toFixed(1)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={val}
+                            onChange={(e) =>
+                              handleMorphChange(v.morphName, Number(e.target.value))
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              <div className="section-row">
+                <span className="section-label">
+                  All Morphs ({activeInfo.morphNames.length})
+                </span>
+              </div>
+              <input
+                type="search"
+                className="morph-search"
+                placeholder="Filter morphs…"
+                value={morphFilter}
+                onChange={(e) => setMorphFilter(e.target.value)}
+              />
+
+              <div className="morph-list">
+                {filteredMorphs.length === 0 ? (
+                  <div className="aux-empty">No matching morphs</div>
+                ) : (
+                  filteredMorphs.map((name) => {
+                    const val = morphValues[name] ?? 0;
+                    return (
+                      <label key={name} className="morph-row">
+                        <span className="morph-label" title={name}>
+                          {name}
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={val}
+                          onChange={(e) =>
+                            handleMorphChange(name, Number(e.target.value))
+                          }
+                        />
+                        <span className="morph-val">{val.toFixed(2)}</span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="stats-grid">
+                <div className="stat-cell">
+                  <span className="stat-val">{activeInfo.stats.meshCount}</span>
+                  <span className="stat-lbl">Meshes</span>
+                </div>
+                <div className="stat-cell">
+                  <span className="stat-val">
+                    {activeInfo.stats.vertexCount.toLocaleString()}
+                  </span>
+                  <span className="stat-lbl">Vertices</span>
+                </div>
+                <div className="stat-cell">
+                  <span className="stat-val">{activeInfo.stats.materialCount}</span>
+                  <span className="stat-lbl">Materials</span>
+                </div>
+                <div className="stat-cell">
+                  <span className="stat-val">{activeInfo.stats.boneCount}</span>
+                  <span className="stat-lbl">Bones</span>
+                </div>
+                <div className="stat-cell">
+                  <span className="stat-val">{activeInfo.stats.morphCount}</span>
+                  <span className="stat-lbl">Morphs</span>
+                </div>
+              </div>
+
+              <div className="aux-section">
+                <div className="aux-title">
+                  <span>Phase 2 Shading Aux Maps</span>
+                  <span>{activeInfo.entry.auxTextures.length}</span>
+                </div>
+                {activeInfo.entry.auxTextures.length === 0 ? (
+                  <div className="aux-empty">No AONMPB / extra maps indexed</div>
+                ) : (
+                  <div className="aux-groups">
+                    {AUX_SLOT_ORDER.map((slot) => {
+                      const files = groupedAux.get(slot);
+                      if (!files || files.length === 0) return null;
+                      return (
+                        <details key={slot} className="aux-group">
+                          <summary>
+                            <span>{AUX_SLOT_LABELS[slot]}</span>
+                            <span className="badge">{files.length}</span>
+                          </summary>
+                          <ul>
+                            {files.map((file) => (
+                              <li key={file} title={file}>
+                                {file}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </section>
+      )}
+
+      {/* Drag & Drop Motion Overlay */}
+      {isDragOver && (
+        <div className="drop-overlay">
+          <div className="hud-panel drop-card">
+            Drop .vmd or .bvmd motion file to play
+          </div>
+        </div>
       )}
 
       {/* Loading Overlay */}

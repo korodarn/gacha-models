@@ -12,15 +12,39 @@ import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import { Scene } from "@babylonjs/core/scene";
 import { ShadowOnlyMaterial } from "@babylonjs/materials/shadowOnly/shadowOnlyMaterial";
+import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
+import { BvmdLoader } from "babylon-mmd/esm/Loader/Optimized/bvmdLoader";
+import { VmdLoader } from "babylon-mmd/esm/Loader/vmdLoader";
+import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeModelAnimation";
+import type { MmdModel } from "babylon-mmd/esm/Runtime/mmdModel";
+import { MmdRuntime } from "babylon-mmd/esm/Runtime/mmdRuntime";
+import type { MmdRuntimeAnimationHandle } from "babylon-mmd/esm/Runtime/mmdRuntimeAnimationHandle";
+import "babylon-mmd/esm/Runtime/Optimized/Animation/mmdWasmRuntimeModelAnimation";
+import { MmdWasmAnimation } from "babylon-mmd/esm/Runtime/Optimized/Animation/mmdWasmAnimation";
+import { MmdWasmInstanceTypeSPR } from "babylon-mmd/esm/Runtime/Optimized/InstanceType/singlePhysicsRelease";
+import sprWasmUrl from "babylon-mmd/esm/Runtime/Optimized/wasm/spr/index_bg.wasm?url";
+import { GetMmdWasmInstance, type IMmdWasmInstance, type IMmdWasmInstanceType } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmInstance";
+import type { MmdWasmModel } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmModel";
+import { MmdWasmRuntime } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmRuntime";
+import { MotionType } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/motionType";
+import { PhysicsStaticPlaneShape } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/physicsShape";
+import { RigidBody } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/rigidBody";
+import { RigidBodyConstructionInfo } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/rigidBodyConstructionInfo";
+import { MmdWasmPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdWasmPhysics";
+import { MmdWasmPhysicsRuntimeImpl } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdWasmPhysicsRuntimeImpl";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
+import { resolvePresetMorphWeights } from "./expressions";
 import { MmdCharacterAdapter, registerMmdEngineHooks } from "./mmdAdapter";
+import { ProceduralIdleController } from "./proceduralIdle";
 import type {
   BackdropMode,
   CameraPreset,
   CharacterAdapter,
+  ExpressionPresetId,
   LoadedCharacterHandle,
   ModelStats,
+  MotionPlaybackState,
 } from "./types";
 
 interface CameraPose {
@@ -51,7 +75,8 @@ function easeOutCubic(t: number): number {
 
 /**
  * Self-contained Babylon.js 3D viewport engine managing camera presets,
- * lighting, backdrop transparency, adapter dispatch, and safe character swapping.
+ * lighting, backdrop transparency, MMD runtime/physics, procedural idle,
+ * morphs/expressions, and VMD/BVMD motion playback.
  */
 export class ViewerEngine {
   private readonly _engine: Engine;
@@ -61,9 +86,26 @@ export class ViewerEngine {
   private readonly _shadowGround: Mesh;
   private readonly _shadowMaterial: ShadowOnlyMaterial;
   private readonly _adapters: CharacterAdapter[];
+  private readonly _idleController = new ProceduralIdleController();
   private readonly _resizeObserver: ResizeObserver;
   private readonly _renderObserver: Observer<Scene>;
   private readonly _pointerObserver: Observer<PointerInfoPre>;
+
+  private _mmdRuntime: MmdRuntime | MmdWasmRuntime;
+  private _wasmInstance: IMmdWasmInstance | null = null;
+  private _physicsEnabled = false;
+  private _mmdModel: MmdModel | MmdWasmModel | null = null;
+
+  private _loadedAnimation: MmdAnimation | null = null;
+  private _loadedAnimationName: string | null = null;
+  private _activeAnimHandle: MmdRuntimeAnimationHandle | null = null;
+  private _motionSpeed = 1.0;
+  private _motionLoop = true;
+  private _userPaused = false;
+  private _lastMotionEmitMs = 0;
+  private _onMotionStateChange: ((state: MotionPlaybackState) => void) | null = null;
+
+  private _morphWeights = new Map<string, number>();
 
   private _activeCharacter: LoadedCharacterHandle | null = null;
   private _cameraAnim: CameraAnimation | null = null;
@@ -71,6 +113,7 @@ export class ViewerEngine {
   private _disposed = false;
   private _wireframe = false;
   private _outlinesEnabled = true;
+  private _lastFrameTimestampMs = performance.now();
 
   public constructor(canvas: HTMLCanvasElement) {
     this._engine = new Engine(
@@ -92,6 +135,8 @@ export class ViewerEngine {
 
     this._scene = new Scene(this._engine);
     this._scene.ambientColor = new Color3(0.35, 0.35, 0.35);
+
+    this._mmdRuntime = this._createMmdRuntime(false);
 
     this._camera = new ArcRotateCamera(
       "viewerCamera",
@@ -158,7 +203,24 @@ export class ViewerEngine {
     this.setBackdrop("dark");
 
     this._renderObserver = this._scene.onBeforeRenderObservable.add(() => {
+      const now = performance.now();
+      const dtSeconds = (now - this._lastFrameTimestampMs) / 1000;
+      this._lastFrameTimestampMs = now;
+
       this._tickCameraAnimation();
+
+      const blinkMorph = this._idleController.getBlinkMorphName();
+      const manualBlink =
+        blinkMorph !== null && this._morphWeights.has(blinkMorph)
+          ? (this._morphWeights.get(blinkMorph) ?? null)
+          : null;
+      this._idleController.update(
+        dtSeconds,
+        this._loadedAnimation !== null,
+        manualBlink
+      );
+
+      this._handleMotionLoopAndUiTick(now);
     })!;
 
     this._pointerObserver = this._scene.onPrePointerObservable.add((info) => {
@@ -184,6 +246,13 @@ export class ViewerEngine {
     });
   }
 
+  public setMotionStateListener(
+    listener: ((state: MotionPlaybackState) => void) | null
+  ): void {
+    this._onMotionStateChange = listener;
+    this._emitMotionState(true);
+  }
+
   public setBackdrop(mode: BackdropMode): void {
     if (this._disposed) return;
     if (mode === "dark") {
@@ -206,6 +275,172 @@ export class ViewerEngine {
   public setOutlinesEnabled(enabled: boolean): void {
     this._outlinesEnabled = enabled;
     this._activeCharacter?.setOutlinesEnabled(enabled);
+  }
+
+  public setProceduralIdleEnabled(enabled: boolean): void {
+    this._idleController.setEnabled(enabled);
+  }
+
+  public async setPhysicsEnabled(enabled: boolean): Promise<void> {
+    if (this._disposed || this._physicsEnabled === enabled) return;
+
+    if (enabled && !this._wasmInstance) {
+      const baseType = new MmdWasmInstanceTypeSPR();
+      const instanceType: IMmdWasmInstanceType = {
+        getWasmInstanceInner() {
+          const inner = baseType.getWasmInstanceInner();
+          return {
+            ...inner,
+            default: (moduleOrPath?: Parameters<typeof inner.default>[0]) =>
+              inner.default(moduleOrPath ?? sprWasmUrl),
+          } as typeof inner;
+        },
+      };
+      this._wasmInstance = await GetMmdWasmInstance(instanceType);
+      if (this._disposed) return;
+    }
+
+    const prevFrame = this._mmdRuntime.currentFrameTime;
+    const wasPlaying =
+      this._loadedAnimation !== null &&
+      this._mmdRuntime.isAnimationPlaying &&
+      !this._userPaused;
+
+    this._detachMmdModel();
+    this._mmdRuntime.dispose(this._scene);
+
+    this._physicsEnabled = enabled;
+    this._mmdRuntime = this._createMmdRuntime(enabled);
+    this._attachActiveMmdModel();
+
+    if (this._loadedAnimation && this._mmdModel) {
+      this._bindAnimationToModel(this._loadedAnimation);
+      await this._mmdRuntime.seekAnimation(prevFrame, true);
+      if (wasPlaying) {
+        await this._mmdRuntime.playAnimation();
+      }
+    }
+    this._emitMotionState(true);
+  }
+
+  public async loadMotionFiles(files: File[]): Promise<void> {
+    if (this._disposed || files.length === 0) return;
+
+    const bvmdFile = files.find((f) => f.name.toLowerCase().endsWith(".bvmd"));
+    const vmdFiles = files.filter((f) => f.name.toLowerCase().endsWith(".vmd"));
+
+    let animation: MmdAnimation;
+    let displayName: string;
+
+    if (bvmdFile) {
+      const loader = new BvmdLoader(this._scene);
+      animation = await loader.loadAsync(bvmdFile.name, bvmdFile);
+      displayName = bvmdFile.name.replace(/\.bvmd$/i, "");
+    } else if (vmdFiles.length > 0) {
+      const loader = new VmdLoader(this._scene);
+      const buffers = await Promise.all(vmdFiles.map((f) => f.arrayBuffer()));
+      displayName = vmdFiles.map((f) => f.name.replace(/\.vmd$/i, "")).join(" + ");
+      animation = await loader.loadFromBufferAsync(
+        displayName,
+        buffers.length === 1 ? buffers[0] : buffers
+      );
+    } else {
+      throw new Error("Unsupported motion file. Please use .vmd or .bvmd.");
+    }
+
+    if (this._disposed) return;
+
+    this._loadedAnimation = animation;
+    this._loadedAnimationName = displayName;
+    this._userPaused = false;
+
+    if (this._mmdModel) {
+      this._bindAnimationToModel(animation);
+      await this._mmdRuntime.seekAnimation(0, true);
+      await this._mmdRuntime.playAnimation();
+    }
+
+    this._emitMotionState(true);
+  }
+
+  public async togglePlayPause(): Promise<void> {
+    if (!this._loadedAnimation) return;
+    if (this._mmdRuntime.isAnimationPlaying) {
+      this._userPaused = true;
+      this._mmdRuntime.pauseAnimation();
+    } else {
+      this._userPaused = false;
+      if (
+        this._mmdRuntime.animationFrameTimeDuration > 0 &&
+        this._mmdRuntime.currentFrameTime >=
+          this._mmdRuntime.animationFrameTimeDuration - 0.05
+      ) {
+        await this._mmdRuntime.seekAnimation(0, true);
+      }
+      await this._mmdRuntime.playAnimation();
+    }
+    this._emitMotionState(true);
+  }
+
+  public async seekMotion(timeSeconds: number): Promise<void> {
+    if (!this._loadedAnimation) return;
+    const frameTime = Math.max(0, timeSeconds * 30);
+    await this._mmdRuntime.seekAnimation(frameTime, true);
+    this._emitMotionState(true);
+  }
+
+  public setMotionSpeed(speed: number): void {
+    this._motionSpeed = Math.max(0.1, Math.min(3.0, speed));
+    this._mmdRuntime.timeScale = this._motionSpeed;
+    this._emitMotionState(true);
+  }
+
+  public setMotionLoop(loop: boolean): void {
+    this._motionLoop = loop;
+    this._emitMotionState(true);
+  }
+
+  public clearMotion(): void {
+    this._mmdRuntime.pauseAnimation();
+    this._userPaused = false;
+    if (this._mmdModel && this._activeAnimHandle !== null) {
+      this._mmdModel.setRuntimeAnimation(null);
+      this._mmdModel.destroyRuntimeAnimation(this._activeAnimHandle);
+    }
+    this._activeAnimHandle = null;
+    this._loadedAnimation = null;
+    this._loadedAnimationName = null;
+    this._emitMotionState(true);
+  }
+
+  public setMorphWeight(morphName: string, weight: number): void {
+    const clamped = Math.max(0, Math.min(1, weight));
+    if (clamped === 0) {
+      this._morphWeights.delete(morphName);
+    } else {
+      this._morphWeights.set(morphName, clamped);
+    }
+    this._mmdModel?.morph.setMorphWeight(morphName, clamped);
+  }
+
+  public resetMorphs(): void {
+    this._morphWeights.clear();
+    this._mmdModel?.morph.resetMorphWeights();
+  }
+
+  public applyExpressionPreset(presetId: ExpressionPresetId): Record<string, number> {
+    this.resetMorphs();
+    if (!this._activeCharacter || presetId === "neutral") {
+      return {};
+    }
+    const resolved = resolvePresetMorphWeights(
+      presetId,
+      this._activeCharacter.getMorphNames()
+    );
+    for (const [name, weight] of Object.entries(resolved)) {
+      this.setMorphWeight(name, weight);
+    }
+    return resolved;
   }
 
   public setCameraPreset(preset: CameraPreset, animate = true): void {
@@ -257,6 +492,7 @@ export class ViewerEngine {
 
     this._clearActiveCharacter();
     this._activeCharacter = nextHandle;
+    this._morphWeights.clear();
 
     for (const mesh of nextHandle.meshes) {
       this._shadowGenerator.addShadowCaster(mesh, false);
@@ -265,9 +501,20 @@ export class ViewerEngine {
     nextHandle.setWireframe(this._wireframe);
     nextHandle.setOutlinesEnabled(this._outlinesEnabled);
 
+    this._attachActiveMmdModel();
+
+    if (this._loadedAnimation && this._mmdModel) {
+      this._bindAnimationToModel(this._loadedAnimation);
+      await this._mmdRuntime.seekAnimation(0, true);
+      if (!this._userPaused) {
+        await this._mmdRuntime.playAnimation();
+      }
+    }
+
     const bounds = nextHandle.getBounds();
     this._shadowGround.position.y = bounds.min.y;
     this.setCameraPreset("full", false);
+    this._emitMotionState(true);
 
     return {
       entry: nextHandle.entry,
@@ -288,6 +535,7 @@ export class ViewerEngine {
     this._scene.onPrePointerObservable.remove(this._pointerObserver);
 
     this._clearActiveCharacter();
+    this._mmdRuntime.dispose(this._scene);
     this._camera.detachControl();
     this._shadowGenerator.dispose();
     this._shadowMaterial.dispose(true, false);
@@ -296,7 +544,132 @@ export class ViewerEngine {
     this._engine.dispose();
   }
 
+  private _createMmdRuntime(physicsEnabled: boolean): MmdRuntime | MmdWasmRuntime {
+    let runtime: MmdRuntime | MmdWasmRuntime;
+    if (physicsEnabled && this._wasmInstance) {
+      runtime = new MmdWasmRuntime(
+        this._wasmInstance,
+        this._scene,
+        new MmdWasmPhysics(this._scene)
+      );
+      const physicsRuntime = runtime.physics?.getImpl(MmdWasmPhysicsRuntimeImpl);
+      if (physicsRuntime) {
+        const info = new RigidBodyConstructionInfo(runtime.wasmInstance);
+        info.motionType = MotionType.Static;
+        info.shape = new PhysicsStaticPlaneShape(
+          physicsRuntime,
+          new Vector3(0, 1, 0),
+          0
+        );
+        const groundBody = new RigidBody(physicsRuntime, info);
+        physicsRuntime.addRigidBodyToGlobal(groundBody);
+      }
+    } else {
+      runtime = new MmdRuntime(this._scene);
+    }
+
+    runtime.timeScale = this._motionSpeed;
+    runtime.register(this._scene);
+    return runtime;
+  }
+
+  private _attachActiveMmdModel(): void {
+    if (!this._activeCharacter) return;
+    const mmdMesh = this._activeCharacter.getMmdMesh();
+    if (!mmdMesh || !mmdMesh.metadata?.skeleton) {
+      this._idleController.attach(null, []);
+      return;
+    }
+
+    const model = this._mmdRuntime.createMmdModel(mmdMesh, {
+      trimMetadata: false,
+      buildPhysics: this._physicsEnabled,
+    });
+    this._mmdModel = model;
+
+    for (const [name, weight] of this._morphWeights) {
+      model.morph.setMorphWeight(name, weight);
+    }
+
+    this._idleController.attach(model, this._activeCharacter.getMorphNames());
+  }
+
+  private _detachMmdModel(): void {
+    this._idleController.attach(null, []);
+    if (this._mmdModel) {
+      if (this._activeAnimHandle !== null) {
+        this._mmdModel.setRuntimeAnimation(null);
+        this._mmdModel.destroyRuntimeAnimation(this._activeAnimHandle);
+        this._activeAnimHandle = null;
+      }
+      if (this._mmdRuntime instanceof MmdWasmRuntime) {
+        this._mmdRuntime.destroyMmdModel(this._mmdModel as MmdWasmModel);
+      } else {
+        this._mmdRuntime.destroyMmdModel(this._mmdModel as MmdModel);
+      }
+      this._mmdModel = null;
+    }
+  }
+
+  private _bindAnimationToModel(animation: MmdAnimation): void {
+    if (!this._mmdModel) return;
+    if (this._activeAnimHandle !== null) {
+      this._mmdModel.setRuntimeAnimation(null);
+      this._mmdModel.destroyRuntimeAnimation(this._activeAnimHandle);
+      this._activeAnimHandle = null;
+    }
+
+    const bindable =
+      this._physicsEnabled && this._wasmInstance
+        ? new MmdWasmAnimation(animation, this._wasmInstance, this._scene)
+        : animation;
+    const handle = this._mmdModel.createRuntimeAnimation(bindable);
+    this._mmdModel.setRuntimeAnimation(handle);
+    this._activeAnimHandle = handle;
+  }
+
+  private _handleMotionLoopAndUiTick(nowMs: number): void {
+    if (!this._loadedAnimation) return;
+
+    const durationFrames = this._mmdRuntime.animationFrameTimeDuration;
+    if (
+      this._motionLoop &&
+      !this._userPaused &&
+      durationFrames > 0 &&
+      !this._mmdRuntime.isAnimationPlaying &&
+      this._mmdRuntime.currentFrameTime >= durationFrames - 0.05
+    ) {
+      void this._mmdRuntime.seekAnimation(0, true).then(() => {
+        if (!this._disposed && !this._userPaused && this._loadedAnimation) {
+          return this._mmdRuntime.playAnimation();
+        }
+        return undefined;
+      });
+    }
+
+    if (nowMs - this._lastMotionEmitMs >= 66) {
+      this._emitMotionState(false, nowMs);
+    }
+  }
+
+  private _emitMotionState(force: boolean, nowMs = performance.now()): void {
+    if (!this._onMotionStateChange) return;
+    if (!force && nowMs - this._lastMotionEmitMs < 66) return;
+    this._lastMotionEmitMs = nowMs;
+
+    this._onMotionStateChange({
+      hasMotion: this._loadedAnimation !== null,
+      name: this._loadedAnimationName,
+      isPlaying: this._loadedAnimation !== null && this._mmdRuntime.isAnimationPlaying,
+      currentTime: this._mmdRuntime.currentTime,
+      duration: this._mmdRuntime.animationDuration,
+      speed: this._motionSpeed,
+      loop: this._motionLoop,
+    });
+  }
+
   private _clearActiveCharacter(): void {
+    this._detachMmdModel();
     if (!this._activeCharacter) return;
     for (const mesh of this._activeCharacter.meshes) {
       this._shadowGenerator.removeShadowCaster(mesh, false);

@@ -153,6 +153,10 @@ class MmdCharacterHandle implements LoadedCharacterHandle {
     this._localMax = localBounds.max;
   }
 
+  public getMmdMesh(): MmdMesh | null {
+    return this._disposed ? null : this._modelMesh;
+  }
+
   public getBounds(): CharacterBounds {
     const worldMatrix = this.rootNode.getWorldMatrix();
     const min = Vector3.TransformCoordinates(this._localMin, worldMatrix);
