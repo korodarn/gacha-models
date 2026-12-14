@@ -10,6 +10,46 @@ import type { ShaderMode } from "./wuwaToonPlugin";
 export type BackdropMode = "dark" | "light" | "transparent";
 export type CameraPreset = "full" | "upper" | "face" | "reset";
 
+export type BodyPartId =
+  | "head"
+  | "face"
+  | "hair"
+  | "torso"
+  | "hand_l"
+  | "hand_r";
+
+export type AnimationState =
+  | "idle"
+  | "reacting"
+  | "speaking"
+  | "custom_motion";
+
+export type InteractionEventType =
+  | "on_part_clicked"
+  | "on_part_petted"
+  | "on_drag_start"
+  | "on_drag_end";
+
+export interface InteractionEvent {
+  id: number;
+  type: InteractionEventType;
+  part: BodyPartId | null;
+  timestampMs: number;
+  pointer: { x: number; y: number };
+  worldPoint?: { x: number; y: number; z: number };
+  characterPosition?: { x: number; y: number; z: number };
+}
+
+export interface CompanionStateSnapshot {
+  animState: AnimationState;
+  activeReaction: string | null;
+  lookAtEnabled: boolean;
+  hitboxesVisible: boolean;
+  hoveredPart: BodyPartId | null;
+  isDraggingCharacter: boolean;
+  speakingSimulated: boolean;
+}
+
 export type ExpressionPresetId =
   | "neutral"
   | "happy"

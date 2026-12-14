@@ -16,8 +16,11 @@ import {
 } from "./viewer/lightingPresets";
 import type {
   BackdropMode,
+  BodyPartId,
   CameraPreset,
+  CompanionStateSnapshot,
   ExpressionPresetId,
+  InteractionEvent,
   MotionPlaybackState,
 } from "./viewer/types";
 import { type LoadedCharacterInfo, ViewerEngine } from "./viewer/viewerEngine";
@@ -58,6 +61,16 @@ const INITIAL_MOTION_STATE: MotionPlaybackState = {
   loop: true,
 };
 
+const INITIAL_COMPANION_STATE: CompanionStateSnapshot = {
+  animState: "idle",
+  activeReaction: null,
+  lookAtEnabled: true,
+  hitboxesVisible: false,
+  hoveredPart: null,
+  isDraggingCharacter: false,
+  speakingSimulated: false,
+};
+
 function encodeStorePath(relPath: string): string {
   return (
     ASSETS_BASE_URL +
@@ -89,7 +102,13 @@ export function App() {
 
   const [railOpen, setRailOpen] = useState(true);
   const [panelOpen, setPanelOpen] = useState(true);
-  const [panelTab, setPanelTab] = useState<"expressions" | "shader" | "info">("shader");
+  const [panelTab, setPanelTab] = useState<
+    "companion" | "expressions" | "shader" | "info"
+  >("companion");
+  const [companionState, setCompanionState] = useState<CompanionStateSnapshot>(
+    INITIAL_COMPANION_STATE
+  );
+  const [interactionLog, setInteractionLog] = useState<InteractionEvent[]>([]);
 
   const [backdrop, setBackdrop] = useState<BackdropMode>("dark");
   const [outlinesEnabled, setOutlinesEnabled] = useState(true);
@@ -153,9 +172,15 @@ export function App() {
     if (!canvas) return;
     const engine = new ViewerEngine(canvas);
     engine.setMotionStateListener(setMotionState);
+    engine.setCompanionStateListener(setCompanionState);
+    engine.setInteractionListener((evt) => {
+      setInteractionLog((prev) => [evt, ...prev].slice(0, 12));
+    });
     engineRef.current = engine;
     return () => {
       engine.setMotionStateListener(null);
+      engine.setCompanionStateListener(null);
+      engine.setInteractionListener(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -662,6 +687,13 @@ export function App() {
             <div className="tab-switch">
               <button
                 type="button"
+                className={`pill-btn ${panelTab === "companion" ? "active" : ""}`}
+                onClick={() => setPanelTab("companion")}
+              >
+                Interact
+              </button>
+              <button
+                type="button"
                 className={`pill-btn ${panelTab === "shader" ? "active" : ""}`}
                 onClick={() => setPanelTab("shader")}
               >
@@ -684,7 +716,121 @@ export function App() {
             </div>
           </div>
 
-          {panelTab === "shader" ? (
+          {panelTab === "companion" ? (
+            <div className="morph-panel">
+              <div className="companion-status-row">
+                <span className="companion-badge state">
+                  State: <strong>{companionState.animState}</strong>
+                  {companionState.activeReaction
+                    ? ` (${companionState.activeReaction})`
+                    : ""}
+                </span>
+                <span className="companion-badge">
+                  Hover:{" "}
+                  <strong>{companionState.hoveredPart ?? "none"}</strong>
+                </span>
+              </div>
+
+              <div className="companion-toggles">
+                <button
+                  type="button"
+                  className={`pill-btn ${companionState.lookAtEnabled ? "active" : ""}`}
+                  onClick={() =>
+                    engineRef.current?.setLookAtEnabled(
+                      !companionState.lookAtEnabled
+                    )
+                  }
+                >
+                  Look-At {companionState.lookAtEnabled ? "ON" : "OFF"}
+                </button>
+                <button
+                  type="button"
+                  className={`pill-btn ${companionState.hitboxesVisible ? "active" : ""}`}
+                  onClick={() =>
+                    engineRef.current?.setHitboxesVisible(
+                      !companionState.hitboxesVisible
+                    )
+                  }
+                >
+                  Hitboxes {companionState.hitboxesVisible ? "ON" : "OFF"}
+                </button>
+                <button
+                  type="button"
+                  className={`pill-btn ${companionState.speakingSimulated ? "active" : ""}`}
+                  onClick={() =>
+                    engineRef.current?.setSpeakingSimulated(
+                      !companionState.speakingSimulated
+                    )
+                  }
+                >
+                  Speak {companionState.speakingSimulated ? "ON" : "OFF"}
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => engineRef.current?.resetCharacterPosition()}
+                >
+                  Reset Pos
+                </button>
+              </div>
+
+              <div className="shader-subhead">Test Part Reactions</div>
+              <div className="preset-grid">
+                {(
+                  [
+                    { part: "head", label: "Headpat" },
+                    { part: "face", label: "Face" },
+                    { part: "hair", label: "Hair" },
+                    { part: "torso", label: "Torso" },
+                    { part: "hand_l", label: "Wave L" },
+                    { part: "hand_r", label: "Wave R" },
+                  ] as Array<{ part: BodyPartId; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.part}
+                    type="button"
+                    className="pill-btn"
+                    onClick={() =>
+                      engineRef.current?.triggerPartReaction(item.part, false)
+                    }
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="section-row">
+                <span className="section-label">
+                  Interaction Events ({interactionLog.length})
+                </span>
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => setInteractionLog([])}
+                  disabled={interactionLog.length === 0}
+                >
+                  Clear
+                </button>
+              </div>
+
+              <div className="interaction-log">
+                {interactionLog.length === 0 ? (
+                  <p className="hint-text">
+                    Click head/face/hands, rub head to pet, or drag torso to move.
+                  </p>
+                ) : (
+                  interactionLog.map((evt) => (
+                    <div key={evt.id} className="interaction-row">
+                      <span className="interaction-type">{evt.type}</span>
+                      <span className="interaction-meta">
+                        {evt.part ?? "body"} · ({evt.pointer.x}, {evt.pointer.y})
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : panelTab === "shader" ? (
             <div className="morph-panel">
               <div className="section-row">
                 <span className="section-label">

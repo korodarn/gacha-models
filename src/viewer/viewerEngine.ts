@@ -1,4 +1,5 @@
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
+import "@babylonjs/core/Culling/ray";
 import "@babylonjs/core/Engines/AbstractEngine/abstractEngine.renderPass";
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { PointerEventTypes, type PointerInfoPre } from "@babylonjs/core/Events/pointerEvents";
@@ -10,6 +11,7 @@ import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imagePro
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
+import { Plane } from "@babylonjs/core/Maths/math.plane";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
@@ -42,14 +44,21 @@ import { MmdWasmPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdWas
 import { MmdWasmPhysicsRuntimeImpl } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdWasmPhysicsRuntimeImpl";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
+import { AnimationStateMachine } from "./animationStateMachine";
 import { resolvePresetMorphWeights } from "./expressions";
+import { HitboxManager } from "./hitboxManager";
+import { LookAtController } from "./lookAtController";
 import { MmdCharacterAdapter, registerMmdEngineHooks } from "./mmdAdapter";
 import { ProceduralIdleController } from "./proceduralIdle";
 import type {
   BackdropMode,
+  BodyPartId,
   CameraPreset,
   CharacterAdapter,
+  CompanionStateSnapshot,
   ExpressionPresetId,
+  InteractionEvent,
+  InteractionEventType,
   LoadedCharacterHandle,
   ModelStats,
   MotionPlaybackState,
@@ -126,10 +135,15 @@ export class ViewerEngine {
   private readonly _contactShadowTex: DynamicTexture;
   private readonly _pipeline: DefaultRenderingPipeline;
   private readonly _eyeThroughHairPassId: number;
+  private readonly _canvas: HTMLCanvasElement;
   private readonly _adapters: CharacterAdapter[];
   private readonly _idleController = new ProceduralIdleController();
+  private readonly _lookAtController = new LookAtController();
+  private readonly _stateMachine: AnimationStateMachine;
+  private readonly _hitboxManager: HitboxManager;
   private readonly _sharedShaderState: WuWaSharedUniformState;
   private readonly _resizeObserver: ResizeObserver;
+  private readonly _beforeAnimObserver: Observer<Scene>;
   private readonly _renderObserver: Observer<Scene>;
   private readonly _afterGroupObserver: Observer<RenderingGroupInfo>;
   private readonly _pointerObserver: Observer<PointerInfoPre>;
@@ -163,9 +177,45 @@ export class ViewerEngine {
   private _wireframe = false;
   private _outlinesEnabled = true;
   private _shaderSettings: WuWaShaderSettings = { ...DEFAULT_WUWA_SHADER_SETTINGS };
-  private _lastFrameTimestampMs = performance.now();
+  private _lastAnimTimestampMs = performance.now();
+  private readonly _onCanvasPointerLeave = (): void => {
+    this._lookAtController.clearPointer();
+    this._hoveredPart = null;
+    this._canvas.style.cursor = "default";
+  };
+
+  // M5 Companion interaction & state tracking
+  private _eventSeq = 0;
+  private _hoveredPart: BodyPartId | null = null;
+  private _pointerDownInfo: {
+    x: number;
+    y: number;
+    timeMs: number;
+    part: BodyPartId | null;
+    worldPoint: Vector3 | null;
+    shiftKey: boolean;
+  } | null = null;
+  private _isDraggingCharacter = false;
+  private _dragPlane: Plane | null = null;
+  private _dragOffset = new Vector3();
+  private _dragPart: BodyPartId | null = null;
+  private _cameraAttached = true;
+
+  // Petting gesture detection (back-and-forth movement over head/hair)
+  private _lastPetCheckX = 0;
+  private _lastPetDirX = 0;
+  private _petAccumTravel = 0;
+  private _lastPetEmitMs = 0;
+
+  private _lastCompanionEmitMs = 0;
+  private _lastCompanionSig = "";
+  private _onCompanionStateChange:
+    | ((snapshot: CompanionStateSnapshot) => void)
+    | null = null;
+  private _onInteraction: ((event: InteractionEvent) => void) | null = null;
 
   public constructor(canvas: HTMLCanvasElement) {
+    this._canvas = canvas;
     this._engine = new Engine(
       canvas,
       true,
@@ -307,28 +357,41 @@ export class ViewerEngine {
       ),
     ];
 
+    this._stateMachine = new AnimationStateMachine(
+      this._idleController,
+      this._lookAtController
+    );
+    this._hitboxManager = new HitboxManager(this._scene);
+
     this.setBackdrop("dark");
+
+    // Run procedural idle, look-at, and reaction state machine BEFORE MmdRuntime.beforePhysics().
+    this._beforeAnimObserver = this._scene.onBeforeAnimationsObservable.add(
+      () => {
+        const now = performance.now();
+        const dtSeconds = (now - this._lastAnimTimestampMs) / 1000;
+        this._lastAnimTimestampMs = now;
+
+        this._stateMachine.update(
+          dtSeconds,
+          this._scene,
+          this._camera,
+          this._loadedAnimation !== null,
+          this._morphWeights
+        );
+      },
+      undefined,
+      true
+    )!;
 
     this._renderObserver = this._scene.onBeforeRenderObservable.add(() => {
       const now = performance.now();
-      const dtSeconds = (now - this._lastFrameTimestampMs) / 1000;
-      this._lastFrameTimestampMs = now;
 
       this._tickCameraAnimation();
-
-      const blinkMorph = this._idleController.getBlinkMorphName();
-      const manualBlink =
-        blinkMorph !== null && this._morphWeights.has(blinkMorph)
-          ? (this._morphWeights.get(blinkMorph) ?? null)
-          : null;
-      this._idleController.update(
-        dtSeconds,
-        this._loadedAnimation !== null,
-        manualBlink
-      );
-
+      this._hitboxManager.updateTransforms();
       this._syncHeadBoneUniforms();
       this._handleMotionLoopAndUiTick(now);
+      this._emitCompanionState(false, now);
     })!;
 
     this._afterGroupObserver = this._scene.onAfterRenderingGroupObservable.add(
@@ -342,13 +405,9 @@ export class ViewerEngine {
     )!;
 
     this._pointerObserver = this._scene.onPrePointerObservable.add((info) => {
-      if (
-        info.type === PointerEventTypes.POINTERDOWN ||
-        info.type === PointerEventTypes.POINTERWHEEL
-      ) {
-        this._cameraAnim = null;
-      }
+      this._handlePointerEvent(info);
     })!;
+    canvas.addEventListener("pointerleave", this._onCanvasPointerLeave);
 
     this._resizeObserver = new ResizeObserver(() => {
       if (!this._disposed) {
@@ -369,6 +428,45 @@ export class ViewerEngine {
   ): void {
     this._onMotionStateChange = listener;
     this._emitMotionState(true);
+  }
+
+  public setCompanionStateListener(
+    listener: ((snapshot: CompanionStateSnapshot) => void) | null
+  ): void {
+    this._onCompanionStateChange = listener;
+    this._emitCompanionState(true);
+  }
+
+  public setInteractionListener(
+    listener: ((event: InteractionEvent) => void) | null
+  ): void {
+    this._onInteraction = listener;
+  }
+
+  public setLookAtEnabled(enabled: boolean): void {
+    this._lookAtController.setEnabled(enabled);
+    this._emitCompanionState(true);
+  }
+
+  public setHitboxesVisible(visible: boolean): void {
+    this._hitboxManager.setDebugVisible(visible);
+    this._emitCompanionState(true);
+  }
+
+  public setSpeakingSimulated(enabled: boolean): void {
+    this._stateMachine.setSpeakingSimulated(enabled);
+    this._emitCompanionState(true);
+  }
+
+  public triggerPartReaction(part: BodyPartId, isPet = false): void {
+    this._stateMachine.triggerPartReaction(part, isPet);
+    this._emitCompanionState(true);
+  }
+
+  public resetCharacterPosition(): void {
+    if (!this._activeCharacter) return;
+    this._activeCharacter.rootNode.position.set(0, 0, 0);
+    this._syncGroundAndShadowToCharacter();
   }
 
   public setBackdrop(mode: BackdropMode): void {
@@ -746,17 +844,16 @@ export class ViewerEngine {
 
     const bounds = nextHandle.getBounds();
     this._characterHeight = bounds.height;
-    this._shadowGround.position.y = bounds.min.y;
-    const discRadius = Math.max(2.2, bounds.height * 0.22);
-    this._contactShadowDisc.position.set(
-      bounds.center.x,
-      bounds.min.y + 0.015,
-      bounds.center.z
+    this._hitboxManager.attach(
+      this._mmdModel,
+      nextHandle.getMmdMesh(),
+      bounds.height
     );
-    this._contactShadowDisc.scaling.set(discRadius, discRadius, 1);
+    this._syncGroundAndShadowToCharacter();
     this._syncHeadBoneUniforms();
     this.setCameraPreset("full", false);
     this._emitMotionState(true);
+    this._emitCompanionState(true);
 
     return {
       entry: nextHandle.entry,
@@ -773,10 +870,13 @@ export class ViewerEngine {
     this._cameraAnim = null;
 
     this._resizeObserver.disconnect();
+    this._canvas.removeEventListener("pointerleave", this._onCanvasPointerLeave);
+    this._scene.onBeforeAnimationsObservable.remove(this._beforeAnimObserver);
     this._scene.onBeforeRenderObservable.remove(this._renderObserver);
     this._scene.onAfterRenderingGroupObservable.remove(this._afterGroupObserver);
     this._scene.onPrePointerObservable.remove(this._pointerObserver);
 
+    this._hitboxManager.dispose();
     this._clearActiveCharacter();
     this._engine.releaseRenderPassId(this._eyeThroughHairPassId);
     this._mmdRuntime.dispose(this._scene);
@@ -825,7 +925,8 @@ export class ViewerEngine {
     if (!this._activeCharacter) return;
     const mmdMesh = this._activeCharacter.getMmdMesh();
     if (!mmdMesh || !mmdMesh.metadata?.skeleton) {
-      this._idleController.attach(null, []);
+      this._stateMachine.attach(null, null, []);
+      this._hitboxManager.detach();
       return;
     }
 
@@ -843,11 +944,19 @@ export class ViewerEngine {
       model.morph.setMorphWeight(name, weight);
     }
 
-    this._idleController.attach(model, this._activeCharacter.getMorphNames());
+    this._stateMachine.attach(
+      model,
+      mmdMesh,
+      this._activeCharacter.getMorphNames()
+    );
+    if (this._characterHeight > 0) {
+      this._hitboxManager.attach(model, mmdMesh, this._characterHeight);
+    }
   }
 
   private _detachMmdModel(): void {
-    this._idleController.attach(null, []);
+    this._stateMachine.attach(null, null, []);
+    this._hitboxManager.detach();
     this._headBone = null;
     if (this._mmdModel) {
       if (this._activeAnimHandle !== null) {
@@ -995,5 +1104,278 @@ export class ViewerEngine {
     if (elapsed >= anim.durationMs) {
       this._cameraAnim = null;
     }
+  }
+
+  private _syncGroundAndShadowToCharacter(): void {
+    if (!this._activeCharacter) return;
+    const bounds = this._activeCharacter.getBounds();
+    this._shadowGround.position.y = bounds.min.y;
+    const discRadius = Math.max(2.2, bounds.height * 0.22);
+    this._contactShadowDisc.position.set(
+      bounds.center.x,
+      bounds.min.y + 0.015,
+      bounds.center.z
+    );
+    this._contactShadowDisc.scaling.set(discRadius, discRadius, 1);
+  }
+
+  private _setCameraAttached(attached: boolean): void {
+    if (this._cameraAttached === attached) return;
+    this._cameraAttached = attached;
+    if (attached) {
+      this._camera.attachControl(this._canvas, true);
+    } else {
+      this._camera.detachControl();
+    }
+  }
+
+  private _projectPointerToDragPlane(
+    pointerX: number,
+    pointerY: number,
+    plane: Plane
+  ): Vector3 | null {
+    const ray = this._scene.createPickingRay(
+      pointerX,
+      pointerY,
+      Matrix.Identity(),
+      this._camera
+    );
+    const dist = ray.intersectsPlane(plane);
+    if (dist === null || dist < 0) return null;
+    return ray.origin.add(ray.direction.scale(dist));
+  }
+
+  private _handlePointerEvent(info: PointerInfoPre): void {
+    const px = this._scene.pointerX;
+    const py = this._scene.pointerY;
+
+    if (
+      info.type === PointerEventTypes.POINTERDOWN ||
+      info.type === PointerEventTypes.POINTERWHEEL
+    ) {
+      this._cameraAnim = null;
+    }
+
+    if (info.type === PointerEventTypes.POINTERMOVE) {
+      this._lookAtController.setPointer(px, py);
+
+      if (
+        this._isDraggingCharacter &&
+        this._dragPlane &&
+        this._activeCharacter
+      ) {
+        const hitPt = this._projectPointerToDragPlane(px, py, this._dragPlane);
+        if (hitPt) {
+          this._activeCharacter.rootNode.position
+            .copyFrom(hitPt)
+            .addInPlace(this._dragOffset);
+          this._syncGroundAndShadowToCharacter();
+        }
+        return;
+      }
+
+      if (this._pointerDownInfo && this._activeCharacter) {
+        const dx = px - this._pointerDownInfo.x;
+        const dy = py - this._pointerDownInfo.y;
+        const canDrag =
+          this._pointerDownInfo.part === "torso" ||
+          (this._pointerDownInfo.part !== null && this._pointerDownInfo.shiftKey);
+
+        if (canDrag && dx * dx + dy * dy >= 36) {
+          const anchor =
+            this._pointerDownInfo.worldPoint ??
+            this._activeCharacter.getBounds().center;
+          const camForward = this._camera
+            .getForwardRay(1)
+            .direction.normalize();
+          const plane = Plane.FromPositionAndNormal(anchor, camForward);
+          const planeHit = this._projectPointerToDragPlane(px, py, plane);
+          if (planeHit) {
+            this._dragPlane = plane;
+            this._dragOffset
+              .copyFrom(this._activeCharacter.rootNode.position)
+              .subtractInPlace(planeHit);
+            this._dragPart = this._pointerDownInfo.part;
+            this._isDraggingCharacter = true;
+            this._canvas.style.cursor = "grabbing";
+            this._emitInteraction("on_drag_start", this._dragPart, px, py, anchor);
+            this._emitCompanionState(true);
+          }
+          return;
+        }
+      }
+
+      const hit = this._hitboxManager.pick(px, py);
+      const nextHover = hit?.part ?? null;
+      if (nextHover !== this._hoveredPart) {
+        this._hoveredPart = nextHover;
+        this._petAccumTravel = 0;
+        this._lastPetDirX = 0;
+        this._lastPetCheckX = px;
+        this._canvas.style.cursor =
+          nextHover === "torso"
+            ? "grab"
+            : nextHover !== null
+              ? "pointer"
+              : "default";
+      }
+
+      // Detect petting (back-and-forth rubbing over head/hair)
+      if (hit && (hit.part === "head" || hit.part === "hair")) {
+        const stepX = px - this._lastPetCheckX;
+        this._lastPetCheckX = px;
+        if (Math.abs(stepX) > 2) {
+          const dir = Math.sign(stepX);
+          if (this._lastPetDirX !== 0 && dir !== this._lastPetDirX) {
+            this._petAccumTravel += 18;
+          } else {
+            this._petAccumTravel += Math.abs(stepX);
+          }
+          this._lastPetDirX = dir;
+
+          const now = performance.now();
+          if (this._petAccumTravel >= 60 && now - this._lastPetEmitMs >= 420) {
+            this._petAccumTravel = 0;
+            this._lastPetEmitMs = now;
+            this._stateMachine.triggerPartReaction(hit.part, true);
+            this._emitInteraction(
+              "on_part_petted",
+              hit.part,
+              px,
+              py,
+              hit.worldPoint
+            );
+            this._emitCompanionState(true);
+          }
+        }
+      }
+      return;
+    }
+
+    if (info.type === PointerEventTypes.POINTERDOWN) {
+      if (info.event.button !== 0) return;
+      const hit = this._hitboxManager.pick(px, py);
+      const shiftKey = Boolean(info.event.shiftKey);
+      this._pointerDownInfo = {
+        x: px,
+        y: py,
+        timeMs: performance.now(),
+        part: hit?.part ?? null,
+        worldPoint: hit?.worldPoint ?? null,
+        shiftKey,
+      };
+      if (hit && (hit.part === "torso" || shiftKey)) {
+        this._setCameraAttached(false);
+        this._canvas.style.cursor = "grabbing";
+      }
+      return;
+    }
+
+    if (info.type === PointerEventTypes.POINTERUP) {
+      this._setCameraAttached(true);
+
+      if (this._isDraggingCharacter) {
+        const pos = this._activeCharacter?.rootNode.position;
+        this._isDraggingCharacter = false;
+        this._dragPlane = null;
+        this._emitInteraction(
+          "on_drag_end",
+          this._dragPart,
+          px,
+          py,
+          undefined,
+          pos ? { x: pos.x, y: pos.y, z: pos.z } : undefined
+        );
+        this._dragPart = null;
+        this._pointerDownInfo = null;
+        this._canvas.style.cursor =
+          this._hoveredPart === "torso"
+            ? "grab"
+            : this._hoveredPart !== null
+              ? "pointer"
+              : "default";
+        this._emitCompanionState(true);
+        return;
+      }
+
+      const down = this._pointerDownInfo;
+      this._pointerDownInfo = null;
+      if (down && down.part !== null) {
+        const dx = px - down.x;
+        const dy = py - down.y;
+        const elapsed = performance.now() - down.timeMs;
+        if (dx * dx + dy * dy < 36 && elapsed < 350) {
+          this._stateMachine.triggerPartReaction(down.part, false);
+          this._emitInteraction(
+            "on_part_clicked",
+            down.part,
+            px,
+            py,
+            down.worldPoint ?? undefined
+          );
+          this._emitCompanionState(true);
+        }
+      }
+      this._canvas.style.cursor =
+        this._hoveredPart === "torso"
+          ? "grab"
+          : this._hoveredPart !== null
+            ? "pointer"
+            : "default";
+    }
+  }
+
+  private _emitInteraction(
+    type: InteractionEventType,
+    part: BodyPartId | null,
+    x: number,
+    y: number,
+    worldPoint?: Vector3,
+    characterPosition?: { x: number; y: number; z: number }
+  ): void {
+    if (!this._onInteraction) return;
+    this._onInteraction({
+      id: ++this._eventSeq,
+      type,
+      part,
+      timestampMs: Date.now(),
+      pointer: { x: Math.round(x), y: Math.round(y) },
+      worldPoint: worldPoint
+        ? {
+            x: Number(worldPoint.x.toFixed(2)),
+            y: Number(worldPoint.y.toFixed(2)),
+            z: Number(worldPoint.z.toFixed(2)),
+          }
+        : undefined,
+      characterPosition: characterPosition
+        ? {
+            x: Number(characterPosition.x.toFixed(2)),
+            y: Number(characterPosition.y.toFixed(2)),
+            z: Number(characterPosition.z.toFixed(2)),
+          }
+        : undefined,
+    });
+  }
+
+  private _emitCompanionState(force: boolean, nowMs = performance.now()): void {
+    if (!this._onCompanionStateChange) return;
+    if (!force && nowMs - this._lastCompanionEmitMs < 80) return;
+
+    const snapshot: CompanionStateSnapshot = {
+      animState: this._stateMachine.state,
+      activeReaction: this._stateMachine.activeReaction,
+      lookAtEnabled: this._lookAtController.enabled,
+      hitboxesVisible: this._hitboxManager.debugVisible,
+      hoveredPart: this._hoveredPart,
+      isDraggingCharacter: this._isDraggingCharacter,
+      speakingSimulated: this._stateMachine.speakingSimulated,
+    };
+
+    const sig = `${snapshot.animState}|${snapshot.activeReaction}|${snapshot.lookAtEnabled}|${snapshot.hitboxesVisible}|${snapshot.hoveredPart}|${snapshot.isDraggingCharacter}|${snapshot.speakingSimulated}`;
+    if (!force && sig === this._lastCompanionSig) return;
+
+    this._lastCompanionEmitMs = nowMs;
+    this._lastCompanionSig = sig;
+    this._onCompanionStateChange(snapshot);
   }
 }

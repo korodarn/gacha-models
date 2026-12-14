@@ -34,8 +34,6 @@ export class ProceduralIdleController {
   private _blinkElapsedSec = -1;
   private readonly _blinkDurationSec = 0.16;
 
-  private readonly _tmpQuat = new Quaternion();
-
   public get enabled(): boolean {
     return this._enabled;
   }
@@ -85,8 +83,33 @@ export class ProceduralIdleController {
     hasActiveMotion: boolean,
     manualBlinkWeight: number | null
   ): void {
+    const offsets = this.computePose(
+      dtSeconds,
+      hasActiveMotion,
+      manualBlinkWeight
+    );
+    if (!offsets) return;
+    for (const [name, quat] of offsets) {
+      const bone = this._bones.get(name);
+      if (bone) {
+        bone.linkedBone.setRotationQuaternion(quat, Space.LOCAL);
+      }
+    }
+    this._bonesDirty = true;
+  }
+
+  /**
+   * Advances procedural idle timers and auto-blink, returning the desired
+   * local bone rotation offsets without writing directly to the skeleton.
+   * Returns null when disabled or when a custom motion is active.
+   */
+  public computePose(
+    dtSeconds: number,
+    hasActiveMotion: boolean,
+    manualBlinkWeight: number | null
+  ): Map<IdleBoneName, Quaternion> | null {
     if (!this._model || !this._enabled) {
-      return;
+      return null;
     }
 
     const dt = Math.min(Math.max(dtSeconds, 0), 0.1);
@@ -99,7 +122,7 @@ export class ProceduralIdleController {
       if (this._blinkOwned) {
         this._resetBlink();
       }
-      return;
+      return null;
     }
 
     // Gentle breathing + weight shift across torso, neck, head, and shoulders
@@ -107,13 +130,13 @@ export class ProceduralIdleController {
     const sway = Math.sin(this._timeSec * 0.72);
     const headDrift = Math.sin(this._timeSec * 0.53 + 0.8);
 
-    this._setBoneEuler("上半身", sway * 0.012, breath * 0.012, sway * 0.01);
-    this._setBoneEuler("上半身2", -sway * 0.008, -breath * 0.018, 0);
-    this._setBoneEuler("首", headDrift * 0.016, breath * 0.008, -sway * 0.008);
-    this._setBoneEuler("頭", headDrift * 0.022, -breath * 0.01, sway * 0.012);
-    this._setBoneEuler("左肩", 0, 0, -breath * 0.014);
-    this._setBoneEuler("右肩", 0, 0, breath * 0.014);
-    this._bonesDirty = true;
+    const out = new Map<IdleBoneName, Quaternion>();
+    out.set("上半身", Quaternion.RotationYawPitchRoll(sway * 0.012, breath * 0.012, sway * 0.01));
+    out.set("上半身2", Quaternion.RotationYawPitchRoll(-sway * 0.008, -breath * 0.018, 0));
+    out.set("首", Quaternion.RotationYawPitchRoll(headDrift * 0.016, breath * 0.008, -sway * 0.008));
+    out.set("頭", Quaternion.RotationYawPitchRoll(headDrift * 0.022, -breath * 0.01, sway * 0.012));
+    out.set("左肩", Quaternion.RotationYawPitchRoll(0, 0, -breath * 0.014));
+    out.set("右肩", Quaternion.RotationYawPitchRoll(0, 0, breath * 0.014));
 
     // Auto-blink unless the user is manually overriding the blink morph slider
     if (this._blinkMorphName && manualBlinkWeight === null) {
@@ -121,18 +144,8 @@ export class ProceduralIdleController {
     } else if (this._blinkOwned) {
       this._blinkOwned = false;
     }
-  }
 
-  private _setBoneEuler(
-    name: IdleBoneName,
-    yaw: number,
-    pitch: number,
-    roll: number
-  ): void {
-    const bone = this._bones.get(name);
-    if (!bone) return;
-    Quaternion.RotationYawPitchRollToRef(yaw, pitch, roll, this._tmpQuat);
-    bone.linkedBone.setRotationQuaternion(this._tmpQuat, Space.LOCAL);
+    return out;
   }
 
   private _updateBlink(dt: number): void {
