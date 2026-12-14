@@ -10,6 +10,10 @@ import {
 
 import type { AssetCatalog, AuxTextureSlot, CharacterCatalogEntry } from "./types/catalog";
 import { EXPRESSION_PRESETS, VOWEL_VISEMES } from "./viewer/expressions";
+import {
+  LIGHTING_PRESETS,
+  type LightingPresetId,
+} from "./viewer/lightingPresets";
 import type {
   BackdropMode,
   CameraPreset,
@@ -96,6 +100,8 @@ export function App() {
   const [shaderSettings, setShaderSettings] = useState<WuWaShaderSettings>(
     () => ({ ...DEFAULT_WUWA_SHADER_SETTINGS })
   );
+  const [activeLightingPreset, setActiveLightingPreset] =
+    useState<LightingPresetId | null>("daylight");
 
   const [motionState, setMotionState] =
     useState<MotionPlaybackState>(INITIAL_MOTION_STATE);
@@ -276,6 +282,27 @@ export function App() {
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       void handleMotionFiles(e.dataTransfer.files);
     }
+  };
+
+  const handleApplyLightingPreset = (presetId: LightingPresetId) => {
+    const preset = LIGHTING_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setActiveLightingPreset(presetId);
+    setShaderSettings((prev) => ({
+      ...prev,
+      ...preset.settings,
+    }));
+    if (preset.recommendedBackdrop) {
+      setBackdrop(preset.recommendedBackdrop);
+    }
+  };
+
+  const updateShaderSetting = <K extends keyof WuWaShaderSettings>(
+    key: K,
+    value: WuWaShaderSettings[K]
+  ) => {
+    setActiveLightingPreset(null);
+    setShaderSettings((prev) => ({ ...prev, [key]: value }));
   };
 
   const handleCameraPreset = (preset: CameraPreset) => {
@@ -661,24 +688,83 @@ export function App() {
             <div className="morph-panel">
               <div className="section-row">
                 <span className="section-label">
-                  WuWa Toon v1 ({activeInfo.stats.auxBoundCount ?? 0}/
+                  WuWa Toon v2 ({activeInfo.stats.auxBoundCount ?? 0}/
                   {activeInfo.stats.materialCount} mats)
                 </span>
                 <button
                   type="button"
                   className="pill-btn"
-                  onClick={() =>
+                  onClick={() => {
+                    setActiveLightingPreset("daylight");
                     setShaderSettings({
                       ...DEFAULT_WUWA_SHADER_SETTINGS,
                       mode: shaderSettings.mode,
-                    })
-                  }
+                    });
+                  }}
                 >
                   Reset
                 </button>
               </div>
 
+              <div className="preset-grid">
+                {LIGHTING_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`pill-btn ${activeLightingPreset === preset.id ? "active" : ""}`}
+                    title={preset.description}
+                    onClick={() => handleApplyLightingPreset(preset.id)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
               <div className="shader-sliders">
+                <div className="shader-subhead">Face &amp; Eyes</div>
+
+                <label className="morph-row">
+                  <span className="morph-label">Face SDF</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={shaderSettings.faceSdfStrength}
+                    onChange={(e) =>
+                      updateShaderSetting(
+                        "faceSdfStrength",
+                        Number(e.target.value)
+                      )
+                    }
+                  />
+                  <span className="morph-val">
+                    {Math.round(shaderSettings.faceSdfStrength * 100)}%
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Eye Thru Hair</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.85}
+                    step={0.02}
+                    value={shaderSettings.eyeThroughHairAlpha}
+                    onChange={(e) =>
+                      updateShaderSetting(
+                        "eyeThroughHairAlpha",
+                        Number(e.target.value)
+                      )
+                    }
+                  />
+                  <span className="morph-val">
+                    {Math.round(shaderSettings.eyeThroughHairAlpha * 100)}%
+                  </span>
+                </label>
+
+                <div className="shader-subhead">Lighting &amp; Cel Ramp</div>
+
                 <label className="morph-row">
                   <span className="morph-label">Light Azimuth</span>
                   <input
@@ -688,10 +774,10 @@ export function App() {
                     step={1}
                     value={shaderSettings.lightAzimuthDeg}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        lightAzimuthDeg: Number(e.target.value),
-                      }))
+                      updateShaderSetting(
+                        "lightAzimuthDeg",
+                        Number(e.target.value)
+                      )
                     }
                   />
                   <span className="morph-val">
@@ -708,10 +794,10 @@ export function App() {
                     step={1}
                     value={shaderSettings.lightElevationDeg}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        lightElevationDeg: Number(e.target.value),
-                      }))
+                      updateShaderSetting(
+                        "lightElevationDeg",
+                        Number(e.target.value)
+                      )
                     }
                   />
                   <span className="morph-val">
@@ -728,10 +814,10 @@ export function App() {
                     step={0.005}
                     value={shaderSettings.shadowSoftness}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        shadowSoftness: Number(e.target.value),
-                      }))
+                      updateShaderSetting(
+                        "shadowSoftness",
+                        Number(e.target.value)
+                      )
                     }
                   />
                   <span className="morph-val">
@@ -748,10 +834,7 @@ export function App() {
                     step={0.02}
                     value={shaderSettings.shadowWarmth}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        shadowWarmth: Number(e.target.value),
-                      }))
+                      updateShaderSetting("shadowWarmth", Number(e.target.value))
                     }
                   />
                   <span className="morph-val">
@@ -768,10 +851,10 @@ export function App() {
                     step={0.02}
                     value={shaderSettings.backFillIntensity}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        backFillIntensity: Number(e.target.value),
-                      }))
+                      updateShaderSetting(
+                        "backFillIntensity",
+                        Number(e.target.value)
+                      )
                     }
                   />
                   <span className="morph-val">
@@ -788,10 +871,7 @@ export function App() {
                     step={0.02}
                     value={shaderSettings.rimIntensity}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        rimIntensity: Number(e.target.value),
-                      }))
+                      updateShaderSetting("rimIntensity", Number(e.target.value))
                     }
                   />
                   <span className="morph-val">
@@ -808,10 +888,10 @@ export function App() {
                     step={0.02}
                     value={shaderSettings.hairSpecIntensity}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        hairSpecIntensity: Number(e.target.value),
-                      }))
+                      updateShaderSetting(
+                        "hairSpecIntensity",
+                        Number(e.target.value)
+                      )
                     }
                   />
                   <span className="morph-val">
@@ -828,10 +908,10 @@ export function App() {
                     step={0.02}
                     value={shaderSettings.normalStrength}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        normalStrength: Number(e.target.value),
-                      }))
+                      updateShaderSetting(
+                        "normalStrength",
+                        Number(e.target.value)
+                      )
                     }
                   />
                   <span className="morph-val">
@@ -848,14 +928,97 @@ export function App() {
                     step={0.05}
                     value={shaderSettings.outlineWidth}
                     onChange={(e) =>
-                      setShaderSettings((prev) => ({
-                        ...prev,
-                        outlineWidth: Number(e.target.value),
-                      }))
+                      updateShaderSetting("outlineWidth", Number(e.target.value))
                     }
                   />
                   <span className="morph-val">
                     {shaderSettings.outlineWidth.toFixed(2)}x
+                  </span>
+                </label>
+
+                <div className="shader-subhead">Studio Post &amp; Grounding</div>
+
+                <div className="shader-toggles">
+                  <button
+                    type="button"
+                    className={`pill-btn ${shaderSettings.toneMappingEnabled ? "active" : ""}`}
+                    onClick={() =>
+                      updateShaderSetting(
+                        "toneMappingEnabled",
+                        !shaderSettings.toneMappingEnabled
+                      )
+                    }
+                  >
+                    ACES Tone
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill-btn ${shaderSettings.fxaaEnabled ? "active" : ""}`}
+                    onClick={() =>
+                      updateShaderSetting(
+                        "fxaaEnabled",
+                        !shaderSettings.fxaaEnabled
+                      )
+                    }
+                  >
+                    FXAA
+                  </button>
+                </div>
+
+                <label className="morph-row">
+                  <span className="morph-label">Bloom</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.6}
+                    step={0.02}
+                    value={shaderSettings.bloomIntensity}
+                    onChange={(e) =>
+                      updateShaderSetting(
+                        "bloomIntensity",
+                        Number(e.target.value)
+                      )
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.bloomIntensity.toFixed(2)}
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Exposure</span>
+                  <input
+                    type="range"
+                    min={0.75}
+                    max={1.4}
+                    step={0.02}
+                    value={shaderSettings.exposure}
+                    onChange={(e) =>
+                      updateShaderSetting("exposure", Number(e.target.value))
+                    }
+                  />
+                  <span className="morph-val">
+                    {shaderSettings.exposure.toFixed(2)}
+                  </span>
+                </label>
+
+                <label className="morph-row">
+                  <span className="morph-label">Contact Shadow</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.75}
+                    step={0.02}
+                    value={shaderSettings.contactShadowAlpha}
+                    onChange={(e) =>
+                      updateShaderSetting(
+                        "contactShadowAlpha",
+                        Number(e.target.value)
+                      )
+                    }
+                  />
+                  <span className="morph-val">
+                    {Math.round(shaderSettings.contactShadowAlpha * 100)}%
                   </span>
                 </label>
               </div>

@@ -22,28 +22,51 @@ export interface WuWaShaderSettings {
   shadowWarmth: number;
   backFillIntensity: number;
   rimIntensity: number;
+  rimColor: [number, number, number];
   hairSpecIntensity: number;
   normalStrength: number;
   outlineWidth: number;
+  faceSdfStrength: number;
+  eyeThroughHairAlpha: number;
+  bloomIntensity: number;
+  exposure: number;
+  contrast: number;
+  toneMappingEnabled: boolean;
+  fxaaEnabled: boolean;
+  contactShadowAlpha: number;
 }
 
 export const DEFAULT_WUWA_SHADER_SETTINGS: WuWaShaderSettings = {
   mode: "toon",
-  lightAzimuthDeg: 35,
-  lightElevationDeg: 32,
+  lightAzimuthDeg: 32,
+  lightElevationDeg: 34,
   shadowSoftness: 0.09,
   shadowWarmth: 0.45,
-  backFillIntensity: 0.45,
+  backFillIntensity: 0.48,
   rimIntensity: 0.48,
+  rimColor: [0.94, 0.97, 1.0],
   hairSpecIntensity: 0.65,
   normalStrength: 0.55,
   outlineWidth: 1.0,
+  faceSdfStrength: 0.88,
+  eyeThroughHairAlpha: 0.38,
+  bloomIntensity: 0.16,
+  exposure: 1.04,
+  contrast: 1.04,
+  toneMappingEnabled: true,
+  fxaaEnabled: true,
+  contactShadowAlpha: 0.34,
 };
 
 export interface WuWaSharedUniformState {
   lightDir: Vector3;
   toonParams: Vector4;
   shadowTint: Vector4;
+  headForward: Vector3;
+  headRight: Vector3;
+  headUp: Vector3;
+  headCenterAndRadius: Vector4;
+  faceParams: Vector4;
 }
 
 export function computeLightDirectionFromAngles(
@@ -70,6 +93,11 @@ export function createSharedUniformState(
     lightDir: new Vector3(),
     toonParams: new Vector4(),
     shadowTint: new Vector4(),
+    headForward: new Vector3(0, 0, -1),
+    headRight: new Vector3(-1, 0, 0),
+    headUp: new Vector3(0, 1, 0),
+    headCenterAndRadius: new Vector4(0, 15.5, 0, 1.2),
+    faceParams: new Vector4(),
   };
   updateSharedUniformState(state, settings);
   return state;
@@ -104,6 +132,12 @@ export function updateSharedUniformState(
     coolB + (warmB - coolB) * w,
     Math.max(0, Math.min(1.5, settings.backFillIntensity))
   );
+  state.faceParams.set(
+    Math.max(0, Math.min(1, settings.faceSdfStrength)),
+    settings.rimColor[0],
+    settings.rimColor[1],
+    settings.rimColor[2]
+  );
 }
 
 class WuWaToonMaterialDefines extends MaterialDefines {
@@ -113,10 +147,12 @@ class WuWaToonMaterialDefines extends MaterialDefines {
   public WUWA_HAIR_MASK = false;
   public WUWA_LIGHT_DETAIL = false;
   public WUWA_SKIN_LUT = false;
+  public WUWA_HET_MAP = false;
   public WUWA_CAT_HAIR = false;
   public WUWA_CAT_FACE = false;
   public WUWA_CAT_EYE = false;
   public WUWA_CAT_SKIN = false;
+  public WUWA_MOUTH_IN = false;
 }
 
 /**
@@ -127,11 +163,13 @@ class WuWaToonMaterialDefines extends MaterialDefines {
 export class WuWaToonMaterialPlugin extends MaterialPluginBase {
   private readonly _shared: WuWaSharedUniformState;
   private readonly _category: WuWaMaterialCategory;
+  private readonly _isMouthInterior: boolean;
   private _normalTex: Texture | null;
   private _idTex: Texture | null;
   private _hairMaskTex: Texture | null;
   private _lightDetailTex: Texture | null;
   private _skinLutTex: Texture | null;
+  private _hetTex: Texture | null;
   private _loadObservers: Array<{ tex: Texture; obs: Observer<Texture> }> = [];
   private _isEnabled: boolean;
   private _disposed = false;
@@ -148,15 +186,18 @@ export class WuWaToonMaterialPlugin extends MaterialPluginBase {
       200,
       new WuWaToonMaterialDefines(),
       true,
-      enabled
+      false
     );
+    this.doNotSerialize = true;
     this._shared = sharedState;
     this._category = auxMaps.category;
+    this._isMouthInterior = auxMaps.isMouthInterior;
     this._normalTex = auxMaps.normal;
     this._idTex = auxMaps.id;
     this._hairMaskTex = auxMaps.hairMask;
     this._lightDetailTex = auxMaps.lightDetail;
     this._skinLutTex = auxMaps.skinLut;
+    this._hetTex = auxMaps.het;
     this._isEnabled = enabled;
 
     this._watchTextureReadiness(this._normalTex);
@@ -164,6 +205,7 @@ export class WuWaToonMaterialPlugin extends MaterialPluginBase {
     this._watchTextureReadiness(this._hairMaskTex);
     this._watchTextureReadiness(this._lightDetailTex);
     this._watchTextureReadiness(this._skinLutTex);
+    this._watchTextureReadiness(this._hetTex);
 
     this._enable(enabled);
     if (enabled) {
@@ -214,10 +256,12 @@ export class WuWaToonMaterialPlugin extends MaterialPluginBase {
       defines.WUWA_HAIR_MASK = false;
       defines.WUWA_LIGHT_DETAIL = false;
       defines.WUWA_SKIN_LUT = false;
+      defines.WUWA_HET_MAP = false;
       defines.WUWA_CAT_HAIR = false;
       defines.WUWA_CAT_FACE = false;
       defines.WUWA_CAT_EYE = false;
       defines.WUWA_CAT_SKIN = false;
+      defines.WUWA_MOUTH_IN = false;
       return;
     }
 
@@ -233,10 +277,13 @@ export class WuWaToonMaterialPlugin extends MaterialPluginBase {
       texturesEnabled && this._lightDetailTex !== null && this._lightDetailTex.isReady();
     defines.WUWA_SKIN_LUT =
       texturesEnabled && this._skinLutTex !== null && this._skinLutTex.isReady();
+    defines.WUWA_HET_MAP =
+      texturesEnabled && this._hetTex !== null && this._hetTex.isReady();
     defines.WUWA_CAT_HAIR = this._category === "hair";
     defines.WUWA_CAT_FACE = this._category === "face";
     defines.WUWA_CAT_EYE = this._category === "eye";
     defines.WUWA_CAT_SKIN = this._category === "skin";
+    defines.WUWA_MOUTH_IN = this._isMouthInterior;
   }
 
   public override getSamplers(samplers: string[]): void {
@@ -245,7 +292,8 @@ export class WuWaToonMaterialPlugin extends MaterialPluginBase {
       "wuwaIdSampler",
       "wuwaHairMaskSampler",
       "wuwaLightDetailSampler",
-      "wuwaSkinLutSampler"
+      "wuwaSkinLutSampler",
+      "wuwaHetSampler"
     );
   }
 
@@ -258,12 +306,22 @@ export class WuWaToonMaterialPlugin extends MaterialPluginBase {
         { name: "wuwaLightDir", size: 3, type: "vec3" },
         { name: "wuwaToonParams", size: 4, type: "vec4" },
         { name: "wuwaShadowTint", size: 4, type: "vec4" },
+        { name: "wuwaHeadForward", size: 3, type: "vec3" },
+        { name: "wuwaHeadRight", size: 3, type: "vec3" },
+        { name: "wuwaHeadUp", size: 3, type: "vec3" },
+        { name: "wuwaHeadCenter", size: 4, type: "vec4" },
+        { name: "wuwaFaceParams", size: 4, type: "vec4" },
       ],
       fragment: `
 #ifdef WUWA_TOON
 uniform vec3 wuwaLightDir;
 uniform vec4 wuwaToonParams;
 uniform vec4 wuwaShadowTint;
+uniform vec3 wuwaHeadForward;
+uniform vec3 wuwaHeadRight;
+uniform vec3 wuwaHeadUp;
+uniform vec4 wuwaHeadCenter;
+uniform vec4 wuwaFaceParams;
 #endif
 `,
     };
@@ -288,6 +346,11 @@ uniform vec4 wuwaShadowTint;
     uniformBuffer.updateVector3("wuwaLightDir", this._shared.lightDir);
     uniformBuffer.updateVector4("wuwaToonParams", this._shared.toonParams);
     uniformBuffer.updateVector4("wuwaShadowTint", this._shared.shadowTint);
+    uniformBuffer.updateVector3("wuwaHeadForward", this._shared.headForward);
+    uniformBuffer.updateVector3("wuwaHeadRight", this._shared.headRight);
+    uniformBuffer.updateVector3("wuwaHeadUp", this._shared.headUp);
+    uniformBuffer.updateVector4("wuwaHeadCenter", this._shared.headCenterAndRadius);
+    uniformBuffer.updateVector4("wuwaFaceParams", this._shared.faceParams);
 
     if (scene.texturesEnabled) {
       if (this._normalTex && this._normalTex.isReady()) {
@@ -305,6 +368,9 @@ uniform vec4 wuwaShadowTint;
       if (this._skinLutTex && this._skinLutTex.isReady()) {
         uniformBuffer.setTexture("wuwaSkinLutSampler", this._skinLutTex);
       }
+      if (this._hetTex && this._hetTex.isReady()) {
+        uniformBuffer.setTexture("wuwaHetSampler", this._hetTex);
+      }
     }
   }
 
@@ -314,7 +380,8 @@ uniform vec4 wuwaShadowTint;
       this._idTex === texture ||
       this._hairMaskTex === texture ||
       this._lightDetailTex === texture ||
-      this._skinLutTex === texture
+      this._skinLutTex === texture ||
+      this._hetTex === texture
     );
   }
 
@@ -324,6 +391,7 @@ uniform vec4 wuwaShadowTint;
     if (this._hairMaskTex) activeTextures.push(this._hairMaskTex);
     if (this._lightDetailTex) activeTextures.push(this._lightDetailTex);
     if (this._skinLutTex) activeTextures.push(this._skinLutTex);
+    if (this._hetTex) activeTextures.push(this._hetTex);
   }
 
   public override getCustomCode(
@@ -348,6 +416,9 @@ uniform sampler2D wuwaLightDetailSampler;
 #endif
 #ifdef WUWA_SKIN_LUT
 uniform sampler2D wuwaSkinLutSampler;
+#endif
+#ifdef WUWA_HET_MAP
+uniform sampler2D wuwaHetSampler;
 #endif
 
 vec3 wuwaPerturbNormal(vec3 nW, vec3 posW, vec2 uv, vec3 nSample, float strength) {
@@ -408,16 +479,62 @@ vec3 wuwaPerturbNormal(vec3 nW, vec3 posW, vec2 uv, vec3 nSample, float strength
 
   float softness = max(0.008, wuwaToonParams.x);
   #if defined(WUWA_CAT_FACE) || defined(WUWA_CAT_EYE)
-    softness *= 2.2;
+    softness *= 2.0;
   #endif
 
   float band1 = smoothstep(0.46 - softness, 0.46 + softness, halfLambert);
   float band2 = smoothstep(0.72 - softness * 1.4, 0.72 + softness * 1.4, halfLambert);
   float celRamp = mix(0.0, mix(0.88, 1.0, band2), band1);
 
+  // M4: Head-bone-aligned Face SDF shadow shading + spherical normal smoothing.
+  // Eliminates harsh nose/eye-socket polygon shadows at all 360-deg light angles.
+  #if defined(WUWA_CAT_FACE) && !defined(WUWA_MOUTH_IN)
+    float hetExclude = 0.0;
+    #if defined(WUWA_HET_MAP) && defined(DIFFUSE)
+      // WuWa Face_HET masks mouth cavity / excluded areas as white (1.0) and skin as black (0.0).
+      hetExclude = smoothstep(0.35, 0.65, texture2D(wuwaHetSampler, wuwaUV).r);
+    #endif
+    float faceSdfWeight = wuwaFaceParams.x * (1.0 - hetExclude);
+    if (faceSdfWeight > 0.001) {
+      vec3 headFwd = normalize(wuwaHeadForward);
+      vec3 headRight = normalize(wuwaHeadRight);
+      vec3 headUp = normalize(wuwaHeadUp);
+
+      // Blend surface normal toward a smooth head-centered sphere for clean rim/hemi response.
+      vec3 toFrag = vPositionW - wuwaHeadCenter.xyz;
+      float headRadius = max(0.08, wuwaHeadCenter.w);
+      vec3 nSphere = normalize(toFrag + headFwd * (headRadius * 0.28));
+      N = normalize(mix(N, nSphere, faceSdfWeight * 0.82));
+      ndotl = dot(N, L);
+      halfLambert = ndotl * 0.5 + 0.5;
+
+      // Project fragment and light into head-bone local coordinates.
+      vec3 pLocal = toFrag / headRadius;
+      float px = dot(pLocal, headRight);
+      float py = dot(pLocal, headUp);
+      float pz = dot(pLocal, headFwd);
+
+      float lf = dot(L, headFwd);
+      float lr = dot(L, headRight);
+      float lu = dot(L, headUp);
+      float horizLen = length(vec2(lr, lf)) + 1e-4;
+      float lfNorm = lf / horizLen;
+      float lrNorm = lr / horizLen;
+
+      // Continuous signed cheek/nose-bridge SDF: zero popping when light crosses 0 or 180 deg.
+      float cheekContour = px * lrNorm * 0.64 + pz * 0.24 - abs(py - 0.06) * 0.10;
+      float lightSweep = lfNorm * 0.68 + clamp(lu, -0.35, 0.55) * 0.16 + 0.14;
+      float sdfEdge = max(0.04, softness * 1.45);
+      float faceSdfBand = smoothstep(-sdfEdge, sdfEdge, cheekContour + lightSweep);
+
+      band1 = mix(band1, faceSdfBand, faceSdfWeight);
+      celRamp = mix(celRamp, mix(0.0, 1.0, faceSdfBand), faceSdfWeight);
+    }
+  #endif
+
   #ifdef WUWA_CAT_EYE
     // Keep irises crisp and luminous even when facing away from the key light.
-    celRamp = mix(0.68, 1.0, celRamp);
+    celRamp = mix(0.72, 1.0, celRamp);
   #endif
 
   vec3 albedo = baseColor.rgb * diffuseColor;
@@ -479,6 +596,13 @@ vec3 wuwaPerturbNormal(vec3 nW, vec3 posW, vec2 uv, vec3 nSample, float strength
     }
   #endif
 
+  // Subtle anime iris catchlight glint from WuWa Eye_HET concentric highlight mask.
+  #if defined(WUWA_CAT_EYE) && defined(WUWA_HET_MAP) && defined(DIFFUSE)
+    float eyeHet = texture2D(wuwaHetSampler, wuwaUV).r;
+    float eyeView = clamp(dot(N, V), 0.0, 1.0);
+    toonColor += vec3(0.95, 0.98, 1.0) * eyeHet * (0.06 + 0.12 * eyeView);
+  #endif
+
   // Crisp Fresnel rim light (works from both front and back angles)
   float ndotv = clamp(dot(N, V), 0.0, 1.0);
   float rimRaw = pow(1.0 - ndotv, 3.0);
@@ -488,7 +612,10 @@ vec3 wuwaPerturbNormal(vec3 nW, vec3 posW, vec2 uv, vec3 nSample, float strength
   #ifdef WUWA_CAT_EYE
     rimScale *= 0.15;
   #endif
-  vec3 rimTint = mix(vec3(0.94, 0.97, 1.0), albedo + vec3(0.32), 0.35);
+  #ifdef WUWA_CAT_FACE
+    rimScale *= 0.72;
+  #endif
+  vec3 rimTint = mix(wuwaFaceParams.yzw, albedo + vec3(0.32), 0.32);
   toonColor += rimTint * rimFactor * rimScale * 0.48;
 
   color.rgb = clamp(toonColor, 0.0, 1.0);
@@ -511,12 +638,14 @@ vec3 wuwaPerturbNormal(vec3 nW, vec3 posW, vec2 uv, vec3 nSample, float strength
       this._hairMaskTex?.dispose();
       this._lightDetailTex?.dispose();
       this._skinLutTex?.dispose();
+      this._hetTex?.dispose();
     }
     this._normalTex = null;
     this._idTex = null;
     this._hairMaskTex = null;
     this._lightDetailTex = null;
     this._skinLutTex = null;
+    this._hetTex = null;
     super.dispose(forceDisposeTextures);
   }
 }

@@ -60,6 +60,8 @@ export interface LoadedCharacterHandle {
   setOutlinesEnabled(enabled: boolean): void;
   setShaderMode(mode: ShaderMode): void;
   setOutlineWidthScale(scale: number): void;
+  setEyeThroughHairAlpha(alpha: number): void;
+  renderEyeThroughHairPass(renderPassId: number): void;
   dispose(): void;
 }
 

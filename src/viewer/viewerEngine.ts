@@ -1,17 +1,25 @@
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
+import "@babylonjs/core/Engines/AbstractEngine/abstractEngine.renderPass";
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { PointerEventTypes, type PointerInfoPre } from "@babylonjs/core/Events/pointerEvents";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
 import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
+import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
-import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
+import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
+import type { RenderingGroupInfo } from "@babylonjs/core/Rendering/renderingManager";
 import { Scene } from "@babylonjs/core/scene";
 import { ShadowOnlyMaterial } from "@babylonjs/materials/shadowOnly/shadowOnlyMaterial";
+import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 import { BvmdLoader } from "babylon-mmd/esm/Loader/Optimized/bvmdLoader";
 import { VmdLoader } from "babylon-mmd/esm/Loader/vmdLoader";
@@ -80,6 +88,26 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - clamped, 3);
 }
 
+function createContactShadowTexture(scene: Scene): DynamicTexture {
+  const size = 256;
+  const tex = new DynamicTexture("contactShadowTex", size, scene, true);
+  const ctx = tex.getContext();
+  const half = size / 2;
+  ctx.clearRect(0, 0, size, size);
+  const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0.0, "rgba(8, 12, 22, 0.92)");
+  grad.addColorStop(0.32, "rgba(8, 12, 22, 0.62)");
+  grad.addColorStop(0.68, "rgba(8, 12, 22, 0.18)");
+  grad.addColorStop(1.0, "rgba(8, 12, 22, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  tex.hasAlpha = true;
+  tex.update(false);
+  return tex;
+}
+
+const HEAD_BONE_CANDIDATES = ["頭", "head", "Head"] as const;
+
 /**
  * Self-contained Babylon.js 3D viewport engine managing camera presets,
  * lighting, backdrop transparency, MMD runtime/physics, procedural idle,
@@ -93,17 +121,29 @@ export class ViewerEngine {
   private readonly _shadowGenerator: ShadowGenerator;
   private readonly _shadowGround: Mesh;
   private readonly _shadowMaterial: ShadowOnlyMaterial;
+  private readonly _contactShadowDisc: Mesh;
+  private readonly _contactShadowMat: StandardMaterial;
+  private readonly _contactShadowTex: DynamicTexture;
+  private readonly _pipeline: DefaultRenderingPipeline;
+  private readonly _eyeThroughHairPassId: number;
   private readonly _adapters: CharacterAdapter[];
   private readonly _idleController = new ProceduralIdleController();
   private readonly _sharedShaderState: WuWaSharedUniformState;
   private readonly _resizeObserver: ResizeObserver;
   private readonly _renderObserver: Observer<Scene>;
+  private readonly _afterGroupObserver: Observer<RenderingGroupInfo>;
   private readonly _pointerObserver: Observer<PointerInfoPre>;
+
+  private readonly _tmpHeadBoneMat = new Matrix();
+  private readonly _tmpHeadWorldMat = new Matrix();
+  private readonly _tmpHeadOrigin = new Vector3();
 
   private _mmdRuntime: MmdRuntime | MmdWasmRuntime;
   private _wasmInstance: IMmdWasmInstance | null = null;
   private _physicsEnabled = false;
   private _mmdModel: MmdModel | MmdWasmModel | null = null;
+  private _headBone: IMmdRuntimeBone | null = null;
+  private _characterHeight = 16;
 
   private _loadedAnimation: MmdAnimation | null = null;
   private _loadedAnimationName: string | null = null;
@@ -209,12 +249,61 @@ export class ViewerEngine {
     this._shadowMaterial.alpha = 0.34;
     this._shadowGround.material = this._shadowMaterial;
 
+    // Soft radial contact shadow disc that grounds feet cleanly on any backdrop (including transparent overlay).
+    this._contactShadowTex = createContactShadowTexture(this._scene);
+    this._contactShadowMat = new StandardMaterial("contactShadowMat", this._scene);
+    this._contactShadowMat.disableLighting = true;
+    this._contactShadowMat.diffuseTexture = this._contactShadowTex;
+    this._contactShadowMat.useAlphaFromDiffuseTexture = true;
+    this._contactShadowMat.emissiveColor = new Color3(0, 0, 0);
+    this._contactShadowMat.diffuseColor = new Color3(0, 0, 0);
+    this._contactShadowMat.backFaceCulling = false;
+    this._contactShadowMat.disableDepthWrite = true;
+    this._contactShadowMat.alpha = this._shaderSettings.contactShadowAlpha;
+
+    this._contactShadowDisc = CreateDisc(
+      "contactShadowDisc",
+      { radius: 1, tessellation: 48 },
+      this._scene
+    );
+    this._contactShadowDisc.rotation.x = Math.PI / 2;
+    this._contactShadowDisc.position.y = 0.015;
+    this._contactShadowDisc.scaling.set(3.6, 3.6, 1);
+    this._contactShadowDisc.isPickable = false;
+    this._contactShadowDisc.material = this._contactShadowMat;
+
+    // M4 Post-Processing: ACES tone mapping, subtle bloom, FXAA (alpha-safe for transparent overlay).
+    // Use samples = 1 (FXAA handles antialiasing) to avoid WebGL2 MSAA alpha-resolve dithering on Linux.
+    // hdr = true ensures StandardMaterial/MmdStandardMaterial outputs linear color to ImageProcessingPostProcess,
+    // which applies ACES tone mapping and converts back to sRGB (fromLinearSpace = true).
+    this._pipeline = new DefaultRenderingPipeline(
+      "wuwaStudioPipeline",
+      true,
+      this._scene,
+      [this._camera]
+    );
+    this._pipeline.samples = 1;
+    this._pipeline.bloomThreshold = 0.85;
+    this._pipeline.bloomKernel = 48;
+    this._pipeline.bloomScale = 0.5;
+    this._pipeline.imageProcessingEnabled = true;
+    this._pipeline.imageProcessing.fromLinearSpace = true;
+    this._pipeline.imageProcessing.ditheringEnabled = false;
+    this._pipeline.imageProcessing.toneMappingType =
+      ImageProcessingConfiguration.TONEMAPPING_ACES;
+    this._syncPostProcessingFromSettings();
+
+    this._eyeThroughHairPassId = this._engine.createRenderPassId(
+      "wuwaEyeThroughHair"
+    );
+
     this._sharedShaderState = createSharedUniformState(this._shaderSettings);
     this._syncLightFromSharedState();
     this._adapters = [
       new MmdCharacterAdapter(
         this._sharedShaderState,
-        () => this._shaderSettings.mode
+        () => this._shaderSettings.mode,
+        () => this._shaderSettings.eyeThroughHairAlpha
       ),
     ];
 
@@ -238,8 +327,19 @@ export class ViewerEngine {
         manualBlink
       );
 
+      this._syncHeadBoneUniforms();
       this._handleMotionLoopAndUiTick(now);
     })!;
+
+    this._afterGroupObserver = this._scene.onAfterRenderingGroupObservable.add(
+      (info) => {
+        if (info.renderingGroupId === 0) {
+          this._activeCharacter?.renderEyeThroughHairPass(
+            this._eyeThroughHairPassId
+          );
+        }
+      }
+    )!;
 
     this._pointerObserver = this._scene.onPrePointerObservable.add((info) => {
       if (
@@ -275,13 +375,17 @@ export class ViewerEngine {
     if (this._disposed) return;
     if (mode === "dark") {
       this._scene.clearColor = new Color4(0.063, 0.075, 0.102, 1.0);
-      this._shadowMaterial.alpha = 0.36;
+      this._shadowGround.isVisible = true;
+      this._shadowMaterial.alpha = 0.32;
     } else if (mode === "light") {
       this._scene.clearColor = new Color4(0.91, 0.925, 0.95, 1.0);
-      this._shadowMaterial.alpha = 0.24;
+      this._shadowGround.isVisible = true;
+      this._shadowMaterial.alpha = 0.22;
     } else {
       this._scene.clearColor = new Color4(0, 0, 0, 0);
-      this._shadowMaterial.alpha = 0.26;
+      // Hide directional ground plane on transparent overlay so only the soft contact disc grounds feet.
+      this._shadowGround.isVisible = false;
+      this._shadowMaterial.alpha = 0.0;
     }
   }
 
@@ -299,8 +403,98 @@ export class ViewerEngine {
     this._shaderSettings = { ...settings };
     updateSharedUniformState(this._sharedShaderState, this._shaderSettings);
     this._syncLightFromSharedState();
+    this._syncPostProcessingFromSettings();
+    this._contactShadowMat.alpha = Math.max(
+      0,
+      Math.min(1, this._shaderSettings.contactShadowAlpha)
+    );
+    this._contactShadowDisc.isVisible =
+      this._shaderSettings.contactShadowAlpha > 0.005;
     this._activeCharacter?.setShaderMode(this._shaderSettings.mode);
     this._activeCharacter?.setOutlineWidthScale(this._shaderSettings.outlineWidth);
+    this._activeCharacter?.setEyeThroughHairAlpha(
+      this._shaderSettings.eyeThroughHairAlpha
+    );
+  }
+
+  private _syncPostProcessingFromSettings(): void {
+    const s = this._shaderSettings;
+    this._pipeline.fxaaEnabled = s.fxaaEnabled;
+    this._pipeline.imageProcessing.toneMappingEnabled = s.toneMappingEnabled;
+    this._pipeline.imageProcessing.exposure = s.exposure;
+    this._pipeline.imageProcessing.contrast = s.contrast;
+    const bloom = Math.max(0, s.bloomIntensity);
+    this._pipeline.bloomEnabled = bloom > 0.005;
+    this._pipeline.bloomWeight = bloom;
+  }
+
+  private _syncHeadBoneUniforms(): void {
+    const mmdMesh = this._activeCharacter?.getMmdMesh();
+    if (!this._activeCharacter || !mmdMesh) return;
+
+    const headRadius = Math.max(0.65, this._characterHeight * 0.068);
+
+    if (this._headBone) {
+      this._headBone.getWorldMatrixToRef(this._tmpHeadBoneMat);
+      this._tmpHeadBoneMat.multiplyToRef(
+        mmdMesh.getWorldMatrix(),
+        this._tmpHeadWorldMat
+      );
+
+      Vector3.TransformNormalFromFloatsToRef(
+        0,
+        0,
+        -1,
+        this._tmpHeadWorldMat,
+        this._sharedShaderState.headForward
+      ).normalize();
+      Vector3.TransformNormalFromFloatsToRef(
+        0,
+        1,
+        0,
+        this._tmpHeadWorldMat,
+        this._sharedShaderState.headUp
+      ).normalize();
+      Vector3.CrossToRef(
+        this._sharedShaderState.headUp,
+        this._sharedShaderState.headForward,
+        this._sharedShaderState.headRight
+      ).normalize();
+
+      Vector3.TransformCoordinatesFromFloatsToRef(
+        0,
+        0,
+        0,
+        this._tmpHeadWorldMat,
+        this._tmpHeadOrigin
+      );
+      const upShift = this._characterHeight * 0.045;
+      const fwdShift = this._characterHeight * 0.014;
+      this._sharedShaderState.headCenterAndRadius.set(
+        this._tmpHeadOrigin.x +
+          this._sharedShaderState.headUp.x * upShift +
+          this._sharedShaderState.headForward.x * fwdShift,
+        this._tmpHeadOrigin.y +
+          this._sharedShaderState.headUp.y * upShift +
+          this._sharedShaderState.headForward.y * fwdShift,
+        this._tmpHeadOrigin.z +
+          this._sharedShaderState.headUp.z * upShift +
+          this._sharedShaderState.headForward.z * fwdShift,
+        headRadius
+      );
+      return;
+    }
+
+    const bounds = this._activeCharacter.getBounds();
+    this._sharedShaderState.headForward.set(0, 0, -1);
+    this._sharedShaderState.headRight.set(-1, 0, 0);
+    this._sharedShaderState.headUp.set(0, 1, 0);
+    this._sharedShaderState.headCenterAndRadius.set(
+      bounds.center.x,
+      bounds.min.y + bounds.height * 0.88,
+      bounds.center.z,
+      headRadius
+    );
   }
 
   private _syncLightFromSharedState(): void {
@@ -538,6 +732,7 @@ export class ViewerEngine {
     nextHandle.setOutlinesEnabled(this._outlinesEnabled);
     nextHandle.setShaderMode(this._shaderSettings.mode);
     nextHandle.setOutlineWidthScale(this._shaderSettings.outlineWidth);
+    nextHandle.setEyeThroughHairAlpha(this._shaderSettings.eyeThroughHairAlpha);
 
     this._attachActiveMmdModel();
 
@@ -550,7 +745,16 @@ export class ViewerEngine {
     }
 
     const bounds = nextHandle.getBounds();
+    this._characterHeight = bounds.height;
     this._shadowGround.position.y = bounds.min.y;
+    const discRadius = Math.max(2.2, bounds.height * 0.22);
+    this._contactShadowDisc.position.set(
+      bounds.center.x,
+      bounds.min.y + 0.015,
+      bounds.center.z
+    );
+    this._contactShadowDisc.scaling.set(discRadius, discRadius, 1);
+    this._syncHeadBoneUniforms();
     this.setCameraPreset("full", false);
     this._emitMotionState(true);
 
@@ -570,14 +774,20 @@ export class ViewerEngine {
 
     this._resizeObserver.disconnect();
     this._scene.onBeforeRenderObservable.remove(this._renderObserver);
+    this._scene.onAfterRenderingGroupObservable.remove(this._afterGroupObserver);
     this._scene.onPrePointerObservable.remove(this._pointerObserver);
 
     this._clearActiveCharacter();
+    this._engine.releaseRenderPassId(this._eyeThroughHairPassId);
     this._mmdRuntime.dispose(this._scene);
     this._camera.detachControl();
+    this._pipeline.dispose();
     this._shadowGenerator.dispose();
     this._shadowMaterial.dispose(true, false);
     this._shadowGround.dispose(false, false);
+    this._contactShadowMat.dispose(true, false);
+    this._contactShadowTex.dispose();
+    this._contactShadowDisc.dispose(false, false);
     this._scene.dispose();
     this._engine.dispose();
   }
@@ -624,6 +834,10 @@ export class ViewerEngine {
       buildPhysics: this._physicsEnabled,
     });
     this._mmdModel = model;
+    this._headBone =
+      model.runtimeBones.find((b) =>
+        (HEAD_BONE_CANDIDATES as readonly string[]).includes(b.name)
+      ) ?? null;
 
     for (const [name, weight] of this._morphWeights) {
       model.morph.setMorphWeight(name, weight);
@@ -634,6 +848,7 @@ export class ViewerEngine {
 
   private _detachMmdModel(): void {
     this._idleController.attach(null, []);
+    this._headBone = null;
     if (this._mmdModel) {
       if (this._activeAnimHandle !== null) {
         this._mmdModel.setRuntimeAnimation(null);

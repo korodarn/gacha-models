@@ -8,6 +8,9 @@ export type WuWaMaterialCategory = "hair" | "face" | "eye" | "skin" | "cloth";
 
 export interface DiscoveredAuxMaps {
   category: WuWaMaterialCategory;
+  isBangs: boolean;
+  isEyeThroughHair: boolean;
+  isMouthInterior: boolean;
   stem: string | null;
   normal: Texture | null;
   id: Texture | null;
@@ -51,9 +54,17 @@ export function classifyWuWaMaterial(
   materialName: string,
   stem: string | null
 ): WuWaMaterialCategory {
-  const combined = `${materialName} ${stem ?? ""}`.toLowerCase();
+  const matLower = materialName.trim().toLowerCase();
+  const combined = `${matLower} ${(stem ?? "").toLowerCase()}`;
 
-  if (/(?:^|[^a-z])(eye|iris|pupil|lash|brow|hitomi)(?:[^a-z]|$)|目|瞳|眉|まつ毛/.test(combined)) {
+  if (
+    /(?:^|[^a-z])(eye|iris|pupil|lash|eyelash|brow|eyebrow|hitomi|mei|jie)(?:[^a-z]|$)|目|瞳|眉|まつ毛/.test(
+      matLower
+    ) ||
+    /(?:^|[^a-z])(eye|iris|pupil|lash|brow|hitomi)(?:[^a-z]|$)|目|瞳|眉|まつ毛/.test(
+      combined
+    )
+  ) {
     return "eye";
   }
   if (/(?:^|[^a-z])(face|head|kao)(?:[^a-z]|$)|顔/.test(combined)) {
@@ -66,6 +77,50 @@ export function classifyWuWaMaterial(
     return "skin";
   }
   return "cloth";
+}
+
+export function isWuWaBangsMaterial(
+  materialName: string,
+  stem: string | null
+): boolean {
+  const combined = `${materialName} ${stem ?? ""}`.toLowerCase();
+  return /(?:^|[^a-z])(bangs|bang|fringe|maegami)(?:[^a-z]|$)|前髪|刘海/.test(
+    combined
+  );
+}
+
+export function isWuWaMouthInteriorMaterial(materialName: string): boolean {
+  const matLower = materialName.trim().toLowerCase();
+  return /(?:^|[^a-z])(mouthin|mouth_in|teeth|tooth|tongue|she|kou)(?:[^a-z]|$)|口内|歯|舌/.test(
+    matLower
+  );
+}
+
+export function isWuWaEyeThroughHairMaterial(
+  materialName: string,
+  stem: string | null
+): boolean {
+  const matLower = materialName.trim().toLowerCase();
+  // Exclude sclera/eyewhite and non-eye facial overlays so bangs don't get white patches.
+  if (
+    /(?:^|[^a-z])(eyewhite|sclera|bai\d*|cheek|face\+|bqb)(?:[^a-z]|$)|白目|^白$/.test(
+      matLower
+    )
+  ) {
+    return false;
+  }
+  if (
+    /(?:^|[^a-z])(eye|iris|pupil|eyebrow|brow|eyelash|lash|mei|jie)(?:[^a-z]|$)|瞳|眉|まつ毛/.test(
+      matLower
+    )
+  ) {
+    return true;
+  }
+  const stemLower = (stem ?? "").toLowerCase();
+  if (/(?:^|[^a-z])(eyehi|eye_d)(?:[^a-z]|$)/.test(stemLower)) {
+    return true;
+  }
+  return false;
 }
 
 function findMatchingAuxEntry(
@@ -176,6 +231,9 @@ export class WuWaAuxTextureResolver {
 
     return {
       category,
+      isBangs: isWuWaBangsMaterial(material.name, stem),
+      isEyeThroughHair: isWuWaEyeThroughHairMaterial(material.name, stem),
+      isMouthInterior: isWuWaMouthInteriorMaterial(material.name),
       stem,
       normal: this._getOrLoad(normalEntry),
       id: this._getOrLoad(idEntry),
