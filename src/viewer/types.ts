@@ -5,6 +5,7 @@ import type { Scene } from "@babylonjs/core/scene";
 import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
+import type { LipSyncMode } from "./lipSyncController";
 import type { ShaderMode } from "./wuwaToonPlugin";
 
 export type BackdropMode = "dark" | "light" | "transparent";
@@ -48,6 +49,7 @@ export interface CompanionStateSnapshot {
   hoveredPart: BodyPartId | null;
   isDraggingCharacter: boolean;
   speakingSimulated: boolean;
+  lipSyncMode?: LipSyncMode;
 }
 
 export type ExpressionPresetId =

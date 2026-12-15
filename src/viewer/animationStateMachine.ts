@@ -6,7 +6,12 @@ import type { Scene } from "@babylonjs/core/scene";
 import type { IMmdModel } from "babylon-mmd/esm/Runtime/IMmdModel";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-import { resolvePresetMorphWeights, VOWEL_VISEMES } from "./expressions";
+import { resolvePresetMorphWeights } from "./expressions";
+import {
+  LipSyncController,
+  type LipSyncSnapshot,
+  type SpeakingInput,
+} from "./lipSyncController";
 import { LookAtController } from "./lookAtController";
 import { ProceduralIdleController } from "./proceduralIdle";
 import type {
@@ -20,13 +25,28 @@ export type ReactionKind =
   | "face_poke"
   | "torso_poke"
   | "wave_l"
-  | "wave_r";
+  | "wave_r"
+  | "nod"
+  | "shake_head";
 
 interface ActiveReaction {
   kind: ReactionKind;
   elapsedSec: number;
   durationSec: number;
+  loop: boolean;
+  blendSec: number;
   morphWeights: Record<string, number>;
+}
+
+interface ExpressionTransition {
+  fromWeights: Map<string, number>;
+  targetWeights: Map<string, number>;
+  elapsedSec: number;
+  blendSec: number;
+  holdSec: number | null;
+  reverting: boolean;
+  onExpire?: () => void;
+  onApply?: (weights: Map<string, number>) => void;
 }
 
 const CONTROLLED_BONE_NAMES = [
@@ -52,28 +72,31 @@ function smoothstep01(t: number): number {
 /**
  * Lightweight companion animation state machine managing smooth cross-fade
  * blending across `idle`, `reacting`, `speaking`, and `custom_motion` states,
- * while composing procedural idle, cursor look-at, and interaction reactions.
+ * while composing procedural idle, cursor look-at, reactions, timed expressions,
+ * and five-vowel viseme lip-sync.
  */
 export class AnimationStateMachine {
   private readonly _idle: ProceduralIdleController;
   private readonly _lookAt: LookAtController;
+  private readonly _lipSync = new LipSyncController();
 
   private _model: IMmdModel | null = null;
   private _availableMorphs: string[] = [];
   private _bones = new Map<string, IMmdRuntimeBone>();
   private _blendedBones = new Map<string, Quaternion>();
   private _reactionMorphOwned = new Set<string>();
-  private _speakingMorphName: string | null = null;
-  private _speakingMorphOwned = false;
 
   private _state: AnimationState = "idle";
   private _reaction: ActiveReaction | null = null;
-  private _speakingSimulated = false;
+  private _expressionTransition: ExpressionTransition | null = null;
   private _speakingTimeSec = 0;
-  private _customMotionActive = false;
+  private _speakingBlend = 0;
+  private _speakingAmplitude = 0;
 
   private _reactionBlend = 0;
+  private _reactionDecayRate = 14;
   private _proceduralBlend = 1;
+  private _proceduralBlendRate = 10;
 
   public constructor(
     idleController: ProceduralIdleController,
@@ -92,16 +115,37 @@ export class AnimationStateMachine {
   }
 
   public get speakingSimulated(): boolean {
-    return this._speakingSimulated;
+    return this._lipSync.isActive;
   }
 
   public setSpeakingSimulated(enabled: boolean): void {
-    if (this._speakingSimulated === enabled) return;
-    this._speakingSimulated = enabled;
-    this._speakingTimeSec = 0;
+    this._lipSync.setSpeakingState({ active: enabled });
     if (!enabled) {
-      this._clearSpeakingMorph();
+      this._speakingTimeSec = 0;
     }
+  }
+
+  public setSpeakingState(input: SpeakingInput): LipSyncSnapshot {
+    if (input.active && !this._lipSync.isActive) {
+      this._speakingTimeSec = 0;
+    }
+    return this._lipSync.setSpeakingState(input);
+  }
+
+  public getLipSyncSnapshot(): LipSyncSnapshot {
+    return this._lipSync.getSnapshot();
+  }
+
+  public setProceduralBlendMs(blendMs?: number): void {
+    if (blendMs === undefined || !Number.isFinite(blendMs)) {
+      this._proceduralBlendRate = 10;
+      return;
+    }
+    if (blendMs <= 16) {
+      this._proceduralBlendRate = 120;
+      return;
+    }
+    this._proceduralBlendRate = Math.max(2, Math.min(80, 3000 / blendMs));
   }
 
   public attach(
@@ -110,14 +154,16 @@ export class AnimationStateMachine {
     availableMorphs: readonly string[]
   ): void {
     this._clearReactionMorphs({});
-    this._clearSpeakingMorph();
+    this._expressionTransition = null;
+    this._lipSync.attach(model, availableMorphs);
     this._model = model;
     this._availableMorphs = [...availableMorphs];
     this._bones.clear();
     this._blendedBones.clear();
     this._reaction = null;
     this._reactionBlend = 0;
-    this._speakingMorphName = null;
+    this._speakingBlend = 0;
+    this._speakingAmplitude = 0;
 
     this._idle.attach(model, availableMorphs);
     this._lookAt.attach(model, rootMesh);
@@ -129,17 +175,6 @@ export class AnimationStateMachine {
         this._bones.set(bone.name, bone);
         this._blendedBones.set(bone.name, Quaternion.Identity());
       }
-    }
-
-    const morphSet = new Set(availableMorphs);
-    for (const viseme of VOWEL_VISEMES) {
-      for (const candidate of viseme.candidates) {
-        if (morphSet.has(candidate)) {
-          this._speakingMorphName = candidate;
-          break;
-        }
-      }
-      if (this._speakingMorphName) break;
     }
   }
 
@@ -168,25 +203,39 @@ export class AnimationStateMachine {
     }
   }
 
-  public triggerReaction(kind: ReactionKind, durationSec = 1.4): void {
-    let preset: ExpressionPresetId = "happy";
+  public triggerReaction(
+    kind: ReactionKind,
+    durationSec = 1.4,
+    options?: { loop?: boolean; blendMs?: number }
+  ): void {
+    const loop = options?.loop ?? false;
+    const blendSec = Math.max(0.05, Math.min(1.5, (options?.blendMs ?? 180) / 1000));
+    this._reactionDecayRate = Math.max(4, Math.min(60, 3.2 / blendSec));
+
+    let morphWeights: Record<string, number> = {};
+    let preset: ExpressionPresetId | null = "happy";
     if (kind === "face_poke") preset = "surprised";
     else if (kind === "torso_poke") preset = "shy";
+    else if (kind === "nod" || kind === "shake_head") preset = null;
 
-    const morphWeights = resolvePresetMorphWeights(preset, this._availableMorphs);
-    if (kind === "headpat") {
-      const shy = resolvePresetMorphWeights("shy", this._availableMorphs);
-      for (const [k, v] of Object.entries(shy)) {
-        if (!(k in morphWeights)) {
-          morphWeights[k] = v * 0.55;
+    if (preset) {
+      morphWeights = resolvePresetMorphWeights(preset, this._availableMorphs);
+      if (kind === "headpat") {
+        const shy = resolvePresetMorphWeights("shy", this._availableMorphs);
+        for (const [k, v] of Object.entries(shy)) {
+          if (!(k in morphWeights)) {
+            morphWeights[k] = v * 0.55;
+          }
         }
       }
     }
 
     // If re-triggering the same reaction (e.g. continuous petting), keep it alive smoothly.
-    if (this._reaction && this._reaction.kind === kind) {
+    if (this._reaction && this._reaction.kind === kind && !loop) {
       this._reaction.elapsedSec = Math.min(this._reaction.elapsedSec, 0.25);
       this._reaction.durationSec = Math.max(durationSec, 1.0);
+      this._reaction.loop = loop;
+      this._reaction.blendSec = blendSec;
       this._reaction.morphWeights = morphWeights;
       return;
     }
@@ -195,8 +244,61 @@ export class AnimationStateMachine {
       kind,
       elapsedSec: 0,
       durationSec,
+      loop,
+      blendSec,
       morphWeights,
     };
+  }
+
+  public clearReaction(blendMs?: number): void {
+    if (blendMs !== undefined && Number.isFinite(blendMs)) {
+      const blendSec = Math.max(0.04, blendMs / 1000);
+      this._reactionDecayRate = Math.max(4, Math.min(80, 3.2 / blendSec));
+    }
+    this._reaction = null;
+  }
+
+  public setExpressionTarget(
+    currentWeights: ReadonlyMap<string, number>,
+    targetWeights: Record<string, number>,
+    options?: {
+      durationMs?: number;
+      blendMs?: number;
+      onApply?: (weights: Map<string, number>) => void;
+      onExpire?: () => void;
+    }
+  ): void {
+    const rawBlendSec = Math.max(0.03, (options?.blendMs ?? 180) / 1000);
+    const holdSec =
+      options?.durationMs !== undefined && options.durationMs > 0
+        ? options.durationMs / 1000
+        : null;
+    const blendSec =
+      holdSec !== null ? Math.min(rawBlendSec, Math.max(0.04, holdSec * 0.4)) : rawBlendSec;
+
+    const fromWeights = new Map<string, number>(currentWeights);
+    const nextTargets = new Map<string, number>();
+    for (const [name, weight] of Object.entries(targetWeights)) {
+      const clamped = Math.max(0, Math.min(1, weight));
+      if (clamped > 0.001) {
+        nextTargets.set(name, clamped);
+      }
+    }
+
+    this._expressionTransition = {
+      fromWeights,
+      targetWeights: nextTargets,
+      elapsedSec: 0,
+      blendSec,
+      holdSec,
+      reverting: false,
+      onApply: options?.onApply,
+      onExpire: options?.onExpire,
+    };
+  }
+
+  public clearExpressionTarget(): void {
+    this._expressionTransition = null;
   }
 
   public update(
@@ -204,20 +306,26 @@ export class AnimationStateMachine {
     scene: Scene,
     camera: Camera,
     hasCustomMotion: boolean,
-    baseMorphWeights: ReadonlyMap<string, number>
+    baseMorphWeights: Map<string, number>
   ): void {
     const dt = Math.min(Math.max(dtSeconds, 0), 0.1);
-    this._customMotionActive = hasCustomMotion;
 
     if (!this._model) {
       this._state = hasCustomMotion ? "custom_motion" : "idle";
       return;
     }
 
+    // 0. Smooth & timed expression transitions (updates baseMorphWeights before overlays)
+    this._updateExpressionTransition(dt, baseMorphWeights);
+
     // Advance reaction timer
     if (this._reaction) {
       this._reaction.elapsedSec += dt;
-      if (this._reaction.elapsedSec >= this._reaction.durationSec || hasCustomMotion) {
+      if (
+        hasCustomMotion ||
+        (!this._reaction.loop &&
+          this._reaction.elapsedSec >= this._reaction.durationSec)
+      ) {
         this._reaction = null;
       }
     }
@@ -227,7 +335,7 @@ export class AnimationStateMachine {
       this._state = "custom_motion";
     } else if (this._reaction) {
       this._state = "reacting";
-    } else if (this._speakingSimulated) {
+    } else if (this._lipSync.isActive) {
       this._state = "speaking";
     } else {
       this._state = "idle";
@@ -235,19 +343,30 @@ export class AnimationStateMachine {
 
     // Smoothly blend procedural layer weight (0 during custom VMD motion, 1 otherwise)
     const targetProcBlend = hasCustomMotion ? 0 : 1;
-    const procAlpha = 1 - Math.exp(-10 * dt);
+    const procAlpha = 1 - Math.exp(-this._proceduralBlendRate * dt);
     this._proceduralBlend += (targetProcBlend - this._proceduralBlend) * procAlpha;
 
     // Smoothly blend reaction weight
     let targetReactionWeight = 0;
     if (this._reaction && !hasCustomMotion) {
-      const { elapsedSec, durationSec } = this._reaction;
-      const fadeIn = smoothstep01(elapsedSec / 0.18);
-      const fadeOut = smoothstep01((durationSec - elapsedSec) / 0.35);
+      const { elapsedSec, durationSec, loop, blendSec } = this._reaction;
+      const fadeIn = smoothstep01(elapsedSec / blendSec);
+      const fadeOut = loop
+        ? 1
+        : smoothstep01((durationSec - elapsedSec) / Math.max(blendSec, 0.28));
       targetReactionWeight = Math.min(fadeIn, fadeOut);
     }
-    const reactAlpha = 1 - Math.exp(-14 * dt);
+    const reactRate = this._reaction
+      ? Math.max(4, Math.min(60, 3.2 / this._reaction.blendSec))
+      : this._reactionDecayRate;
+    const reactAlpha = 1 - Math.exp(-reactRate * dt);
     this._reactionBlend += (targetReactionWeight - this._reactionBlend) * reactAlpha;
+
+    // Smoothly blend speaking pose weight
+    const targetSpeakingWeight =
+      !hasCustomMotion && this._lipSync.isActive && !this._reaction ? 1 : 0;
+    const speakAlpha = 1 - Math.exp(-10 * dt);
+    this._speakingBlend += (targetSpeakingWeight - this._speakingBlend) * speakAlpha;
 
     // 1. Idle pose + blink
     const blinkMorph = this._idle.getBlinkMorphName();
@@ -263,8 +382,9 @@ export class AnimationStateMachine {
       : Math.max(0.35, 1 - this._reactionBlend * 0.45);
     const lookPose = this._lookAt.computePose(dt, scene, camera, lookStrength);
 
-    // 3. Reaction + speaking pose
-    const reactionPose = this._computeReactionAndSpeakingPose(dt);
+    // 3. Reaction & speaking poses
+    const reactionPose = this._computeReactionPose();
+    const speakingPose = this._computeSpeakingPose(dt, hasCustomMotion);
 
     // 4. Compose & cross-fade bones
     if (!hasCustomMotion || this._proceduralBlend > 0.01) {
@@ -294,6 +414,16 @@ export class AnimationStateMachine {
           targetQuat = targetQuat.multiply(weightedReact);
         }
 
+        const speakQ = speakingPose.get(boneName);
+        if (speakQ && this._speakingBlend > 0.005) {
+          const weightedSpeak = Quaternion.Slerp(
+            identity,
+            speakQ,
+            this._speakingBlend
+          );
+          targetQuat = targetQuat.multiply(weightedSpeak);
+        }
+
         if (this._proceduralBlend < 0.999) {
           targetQuat = Quaternion.Slerp(
             identity,
@@ -312,59 +442,133 @@ export class AnimationStateMachine {
       }
     }
 
-    // 5. Morph blending for reactions & simulated speaking
+    // 5. Morph blending for reactions & 5-vowel lip-sync
     this._updateReactionMorphs(baseMorphWeights);
-    this._updateSpeakingMorph(dt, hasCustomMotion, baseMorphWeights);
+    this._speakingAmplitude = this._lipSync.update(
+      dt,
+      hasCustomMotion,
+      baseMorphWeights
+    );
   }
 
-  private _computeReactionAndSpeakingPose(dt: number): Map<string, Quaternion> {
-    const out = new Map<string, Quaternion>();
+  private _updateExpressionTransition(
+    dt: number,
+    baseMorphWeights: Map<string, number>
+  ): void {
+    const tr = this._expressionTransition;
+    if (!tr || !this._model) return;
 
-    if (this._reaction) {
-      const t = this._reaction.elapsedSec;
-      switch (this._reaction.kind) {
-        case "headpat": {
-          const nod = Math.sin(t * 7.5) * 0.05;
-          out.set("首", Quaternion.RotationYawPitchRoll(0, -0.06 + nod * 0.4, 0.09));
-          out.set("頭", Quaternion.RotationYawPitchRoll(0.04, -0.09 + nod, 0.14));
-          out.set("左肩", Quaternion.RotationYawPitchRoll(0, 0, -0.04));
-          out.set("右肩", Quaternion.RotationYawPitchRoll(0, 0, 0.04));
-          break;
-        }
-        case "face_poke": {
-          out.set("首", Quaternion.RotationYawPitchRoll(0.05, 0.07, -0.06));
-          out.set("頭", Quaternion.RotationYawPitchRoll(0.08, 0.1, -0.1));
-          break;
-        }
-        case "torso_poke": {
-          out.set("上半身", Quaternion.RotationYawPitchRoll(0.05, 0.04, -0.03));
-          out.set("頭", Quaternion.RotationYawPitchRoll(-0.04, -0.05, 0.07));
-          break;
-        }
-        case "wave_l": {
-          const wave = Math.sin(t * 8.0) * 0.24;
-          out.set("頭", Quaternion.RotationYawPitchRoll(0.08, -0.04, -0.08));
-          out.set("左肩", Quaternion.RotationYawPitchRoll(0, 0, 0.14));
-          out.set("左腕", Quaternion.RotationYawPitchRoll(0, -0.25, 0.55));
-          out.set("左ひじ", Quaternion.RotationYawPitchRoll(0, -0.45, 0.35 + wave));
-          break;
-        }
-        case "wave_r": {
-          const wave = Math.sin(t * 8.0) * 0.24;
-          out.set("頭", Quaternion.RotationYawPitchRoll(-0.08, -0.04, 0.08));
-          out.set("右肩", Quaternion.RotationYawPitchRoll(0, 0, -0.14));
-          out.set("右腕", Quaternion.RotationYawPitchRoll(0, -0.25, -0.55));
-          out.set("右ひじ", Quaternion.RotationYawPitchRoll(0, -0.45, -0.35 - wave));
-          break;
-        }
+    tr.elapsedSec += dt;
+    const t = smoothstep01(tr.elapsedSec / tr.blendSec);
+
+    const allKeys = new Set<string>([
+      ...tr.fromWeights.keys(),
+      ...tr.targetWeights.keys(),
+    ]);
+
+    for (const morphName of allKeys) {
+      const from = tr.fromWeights.get(morphName) ?? 0;
+      const to = tr.targetWeights.get(morphName) ?? 0;
+      const next = Math.max(0, Math.min(1, from + (to - from) * t));
+      if (next <= 0.001 && to === 0 && t >= 1) {
+        baseMorphWeights.delete(morphName);
+        this._model.morph.setMorphWeight(morphName, 0);
+      } else {
+        baseMorphWeights.set(morphName, next);
+        this._model.morph.setMorphWeight(morphName, next);
       }
-    } else if (this._speakingSimulated && !this._customMotionActive) {
-      this._speakingTimeSec += dt;
-      const nod = Math.sin(this._speakingTimeSec * 4.2) * 0.025;
-      const tilt = Math.sin(this._speakingTimeSec * 1.9) * 0.03;
-      out.set("頭", Quaternion.RotationYawPitchRoll(tilt, nod, tilt * 0.5));
     }
 
+    if (tr.holdSec !== null && !tr.reverting && tr.elapsedSec >= tr.holdSec) {
+      tr.fromWeights = new Map(baseMorphWeights);
+      tr.targetWeights = new Map();
+      tr.elapsedSec = 0;
+      tr.blendSec = 0.24;
+      tr.reverting = true;
+      tr.onApply?.(baseMorphWeights);
+      return;
+    }
+
+    if (tr.elapsedSec >= tr.blendSec && (tr.holdSec === null || tr.reverting)) {
+      this._expressionTransition = null;
+      tr.onApply?.(baseMorphWeights);
+      if (tr.reverting) {
+        tr.onExpire?.();
+      }
+    }
+  }
+
+  private _computeReactionPose(): Map<string, Quaternion> {
+    const out = new Map<string, Quaternion>();
+    if (!this._reaction) return out;
+
+    const t = this._reaction.elapsedSec;
+    switch (this._reaction.kind) {
+      case "headpat": {
+        const nod = Math.sin(t * 7.5) * 0.05;
+        out.set("首", Quaternion.RotationYawPitchRoll(0, -0.06 + nod * 0.4, 0.09));
+        out.set("頭", Quaternion.RotationYawPitchRoll(0.04, -0.09 + nod, 0.14));
+        out.set("左肩", Quaternion.RotationYawPitchRoll(0, 0, -0.04));
+        out.set("右肩", Quaternion.RotationYawPitchRoll(0, 0, 0.04));
+        break;
+      }
+      case "face_poke": {
+        out.set("首", Quaternion.RotationYawPitchRoll(0.05, 0.07, -0.06));
+        out.set("頭", Quaternion.RotationYawPitchRoll(0.08, 0.1, -0.1));
+        break;
+      }
+      case "torso_poke": {
+        out.set("上半身", Quaternion.RotationYawPitchRoll(0.05, 0.04, -0.03));
+        out.set("頭", Quaternion.RotationYawPitchRoll(-0.04, -0.05, 0.07));
+        break;
+      }
+      case "wave_l": {
+        const wave = Math.sin(t * 8.0) * 0.24;
+        out.set("頭", Quaternion.RotationYawPitchRoll(0.08, -0.04, -0.08));
+        out.set("左肩", Quaternion.RotationYawPitchRoll(0, 0, 0.14));
+        out.set("左腕", Quaternion.RotationYawPitchRoll(0, -0.25, 0.55));
+        out.set("左ひじ", Quaternion.RotationYawPitchRoll(0, -0.45, 0.35 + wave));
+        break;
+      }
+      case "wave_r": {
+        const wave = Math.sin(t * 8.0) * 0.24;
+        out.set("頭", Quaternion.RotationYawPitchRoll(-0.08, -0.04, 0.08));
+        out.set("右肩", Quaternion.RotationYawPitchRoll(0, 0, -0.14));
+        out.set("右腕", Quaternion.RotationYawPitchRoll(0, -0.25, -0.55));
+        out.set("右ひじ", Quaternion.RotationYawPitchRoll(0, -0.45, -0.35 - wave));
+        break;
+      }
+      case "nod": {
+        const dip = Math.max(0, Math.sin(t * 9.5)) * 0.14;
+        out.set("首", Quaternion.RotationYawPitchRoll(0, dip * 0.4, 0));
+        out.set("頭", Quaternion.RotationYawPitchRoll(0, dip, 0));
+        break;
+      }
+      case "shake_head": {
+        const shake = Math.sin(t * 10.5) * 0.18;
+        out.set("首", Quaternion.RotationYawPitchRoll(shake * 0.35, 0, 0));
+        out.set("頭", Quaternion.RotationYawPitchRoll(shake, 0, shake * 0.08));
+        break;
+      }
+    }
+
+    return out;
+  }
+
+  private _computeSpeakingPose(
+    dt: number,
+    hasCustomMotion: boolean
+  ): Map<string, Quaternion> {
+    const out = new Map<string, Quaternion>();
+    if (!this._lipSync.isActive || hasCustomMotion || this._reaction) {
+      return out;
+    }
+
+    this._speakingTimeSec += dt;
+    const motionScale = 0.35 + 0.65 * this._speakingAmplitude;
+    const nod = Math.sin(this._speakingTimeSec * 4.2) * 0.025 * motionScale;
+    const tilt = Math.sin(this._speakingTimeSec * 1.9) * 0.03 * motionScale;
+    out.set("頭", Quaternion.RotationYawPitchRoll(tilt, nod, tilt * 0.5));
     return out;
   }
 
@@ -394,32 +598,6 @@ export class AnimationStateMachine {
     }
   }
 
-  private _updateSpeakingMorph(
-    dt: number,
-    hasCustomMotion: boolean,
-    baseMorphWeights: ReadonlyMap<string, number>
-  ): void {
-    if (!this._model || !this._speakingMorphName) return;
-    if (!this._speakingSimulated || hasCustomMotion) {
-      this._clearSpeakingMorph(baseMorphWeights);
-      return;
-    }
-
-    this._speakingTimeSec += dt;
-    // Natural syllable-like envelope
-    const raw =
-      0.45 +
-      0.32 * Math.sin(this._speakingTimeSec * 11.5) +
-      0.23 * Math.sin(this._speakingTimeSec * 17.3 + 1.1);
-    const weight = Math.max(0, Math.min(0.85, raw));
-    const base = baseMorphWeights.get(this._speakingMorphName) ?? 0;
-    this._model.morph.setMorphWeight(
-      this._speakingMorphName,
-      Math.max(base, weight)
-    );
-    this._speakingMorphOwned = true;
-  }
-
   private _clearReactionMorphs(baseMorphWeights: Record<string, number>): void {
     if (!this._model) {
       this._reactionMorphOwned.clear();
@@ -429,16 +607,5 @@ export class AnimationStateMachine {
       this._model.morph.setMorphWeight(morphName, baseMorphWeights[morphName] ?? 0);
     }
     this._reactionMorphOwned.clear();
-  }
-
-  private _clearSpeakingMorph(
-    baseMorphWeights?: ReadonlyMap<string, number>
-  ): void {
-    if (!this._speakingMorphOwned) return;
-    this._speakingMorphOwned = false;
-    if (this._model && this._speakingMorphName) {
-      const base = baseMorphWeights?.get(this._speakingMorphName) ?? 0;
-      this._model.morph.setMorphWeight(this._speakingMorphName, base);
-    }
   }
 }

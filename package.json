@@ -3,12 +3,18 @@
   "private": true,
   "type": "module",
   "version": "0.1.0",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p packages/mcp-server/tsconfig.json --noEmit",
     "pull:wuwa": "node scripts/pull-wuwa.ts",
+    "mcp:build": "tsc -p packages/mcp-server/tsconfig.json",
+    "mcp:start": "node packages/mcp-server/dist/index.js",
+    "mcp:test": "node scripts/test-mcp.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"

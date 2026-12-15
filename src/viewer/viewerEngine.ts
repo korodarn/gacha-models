@@ -44,9 +44,10 @@ import { MmdWasmPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdWas
 import { MmdWasmPhysicsRuntimeImpl } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdWasmPhysicsRuntimeImpl";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
-import { AnimationStateMachine } from "./animationStateMachine";
-import { resolvePresetMorphWeights } from "./expressions";
+import { AnimationStateMachine, type ReactionKind } from "./animationStateMachine";
+import { EXPRESSION_PRESETS, resolvePresetMorphWeights } from "./expressions";
 import { HitboxManager } from "./hitboxManager";
+import type { LipSyncSnapshot, SpeakingInput } from "./lipSyncController";
 import { LookAtController } from "./lookAtController";
 import { MmdCharacterAdapter, registerMmdEngineHooks } from "./mmdAdapter";
 import { ProceduralIdleController } from "./proceduralIdle";
@@ -90,6 +91,28 @@ export interface LoadedCharacterInfo {
   stats: ModelStats;
   boneNames: string[];
   morphNames: string[];
+}
+
+export interface CameraStateSnapshot {
+  alpha: number;
+  beta: number;
+  radius: number;
+  target: { x: number; y: number; z: number };
+}
+
+export interface CharacterTransformSnapshot {
+  position: { x: number; y: number; z: number };
+  normalizedPosition: { x: number; y: number } | null;
+  rotationDeg: { x: number; y: number; z: number };
+  scale: number;
+  screenRect: { x: number; y: number; width: number; height: number } | null;
+}
+
+export interface CapturedFrameResult {
+  dataBase64: string;
+  mimeType: string;
+  width: number;
+  height: number;
 }
 
 function easeOutCubic(t: number): number {
@@ -169,6 +192,10 @@ export class ViewerEngine {
   private _onMotionStateChange: ((state: MotionPlaybackState) => void) | null = null;
 
   private _morphWeights = new Map<string, number>();
+  private _activeExpressionPreset = "neutral";
+  private _onExpressionChange:
+    | ((preset: string, morphValues: Record<string, number>) => void)
+    | null = null;
 
   private _activeCharacter: LoadedCharacterHandle | null = null;
   private _cameraAnim: CameraAnimation | null = null;
@@ -485,6 +512,12 @@ export class ViewerEngine {
     this._onCharacterRotationChange = listener;
   }
 
+  public setExpressionChangeListener(
+    listener: ((preset: string, morphValues: Record<string, number>) => void) | null
+  ): void {
+    this._onExpressionChange = listener;
+  }
+
   public setLookAtEnabled(enabled: boolean): void {
     this._lookAtController.setEnabled(enabled);
     this._emitCompanionState(true);
@@ -498,6 +531,16 @@ export class ViewerEngine {
   public setSpeakingSimulated(enabled: boolean): void {
     this._stateMachine.setSpeakingSimulated(enabled);
     this._emitCompanionState(true);
+  }
+
+  public setSpeakingState(input: SpeakingInput): LipSyncSnapshot {
+    const snapshot = this._stateMachine.setSpeakingState(input);
+    this._emitCompanionState(true);
+    return snapshot;
+  }
+
+  public getLipSyncSnapshot(): LipSyncSnapshot {
+    return this._stateMachine.getLipSyncSnapshot();
   }
 
   public triggerPartReaction(part: BodyPartId, isPet = false): void {
@@ -540,6 +583,220 @@ export class ViewerEngine {
     if (!this._activeCharacter) return;
     this._activeCharacter.rootNode.scaling.set(clamped, clamped, clamped);
     this._syncGroundAndShadowToCharacter();
+  }
+
+  public moveCharacter(
+    x: number,
+    y: number,
+    scale?: number,
+    coordinateSpace: "normalized" | "pixels" | "world" = "normalized"
+  ): CharacterTransformSnapshot {
+    if (!this._activeCharacter) {
+      throw new Error("No character is currently loaded.");
+    }
+
+    if (scale !== undefined && Number.isFinite(scale)) {
+      this.setCharacterScale(scale);
+      this._onCharacterScaleChange?.(this._characterScale);
+    }
+
+    const root = this._activeCharacter.rootNode;
+    if (coordinateSpace === "world") {
+      root.position.set(x, y, root.position.z);
+    } else {
+      root.computeWorldMatrix(true);
+      const bounds = this._activeCharacter.getBounds();
+      const centerOffset = bounds.center.subtract(root.position);
+      const cssW = this._canvas.clientWidth || this._engine.getRenderWidth() || 1280;
+      const cssH =
+        this._canvas.clientHeight || this._engine.getRenderHeight() || 800;
+      const pointerX =
+        coordinateSpace === "pixels" ? x : Math.max(0, Math.min(1, x)) * cssW;
+      const pointerY =
+        coordinateSpace === "pixels" ? y : Math.max(0, Math.min(1, y)) * cssH;
+      const camForward = this._camera.getForwardRay(1).direction.normalize();
+      const plane = Plane.FromPositionAndNormal(this._camera.target, camForward);
+      const hitPt = this._projectPointerToDragPlane(pointerX, pointerY, plane);
+      if (hitPt) {
+        root.position.copyFrom(hitPt).subtractInPlace(centerOffset);
+      }
+    }
+
+    root.computeWorldMatrix(true);
+    this._syncGroundAndShadowToCharacter();
+    this._hitboxManager.updateTransforms();
+    this._syncHeadBoneUniforms();
+
+    return this.getCharacterTransform()!;
+  }
+
+  public getCharacterTransform(): CharacterTransformSnapshot | null {
+    if (!this._activeCharacter) return null;
+    const root = this._activeCharacter.rootNode;
+    root.computeWorldMatrix(true);
+
+    const euler = root.rotationQuaternion
+      ? root.rotationQuaternion.toEulerAngles()
+      : root.rotation;
+    const radToDeg = 180 / Math.PI;
+
+    let normalizedPosition: { x: number; y: number } | null = null;
+    const renderWidth = this._engine.getRenderWidth();
+    const renderHeight = this._engine.getRenderHeight();
+    if (renderWidth > 0 && renderHeight > 0) {
+      const bounds = this._activeCharacter.getBounds();
+      const viewport = this._camera.viewport.toGlobal(renderWidth, renderHeight);
+      const projected = Vector3.Project(
+        bounds.center,
+        Matrix.Identity(),
+        this._scene.getTransformMatrix(),
+        viewport
+      );
+      if (Number.isFinite(projected.x) && Number.isFinite(projected.y)) {
+        normalizedPosition = {
+          x: Number((projected.x / renderWidth).toFixed(4)),
+          y: Number((projected.y / renderHeight).toFixed(4)),
+        };
+      }
+    }
+
+    return {
+      position: {
+        x: Number(root.position.x.toFixed(3)),
+        y: Number(root.position.y.toFixed(3)),
+        z: Number(root.position.z.toFixed(3)),
+      },
+      normalizedPosition,
+      rotationDeg: {
+        x: Math.round(euler.x * radToDeg),
+        y: Math.round(euler.y * radToDeg),
+        z: Math.round(euler.z * radToDeg),
+      },
+      scale: Number(this._characterScale.toFixed(3)),
+      screenRect: this.getCharacterScreenRect(18),
+    };
+  }
+
+  public getViewportDimensions(): { width: number; height: number } {
+    return {
+      width: this._canvas.clientWidth || this._engine.getRenderWidth() || 0,
+      height: this._canvas.clientHeight || this._engine.getRenderHeight() || 0,
+    };
+  }
+
+  public getCameraState(): CameraStateSnapshot {
+    return {
+      alpha: Number(this._camera.alpha.toFixed(4)),
+      beta: Number(this._camera.beta.toFixed(4)),
+      radius: Number(this._camera.radius.toFixed(3)),
+      target: {
+        x: Number(this._camera.target.x.toFixed(3)),
+        y: Number(this._camera.target.y.toFixed(3)),
+        z: Number(this._camera.target.z.toFixed(3)),
+      },
+    };
+  }
+
+  public getCompanionStateSnapshot(): CompanionStateSnapshot {
+    return {
+      animState: this._stateMachine.state,
+      activeReaction: this._stateMachine.activeReaction,
+      lookAtEnabled: this._lookAtController.enabled,
+      hitboxesVisible: this._hitboxManager.debugVisible,
+      hoveredPart: this._hoveredPart,
+      isDraggingCharacter: this._isDraggingCharacter,
+      speakingSimulated: this._stateMachine.speakingSimulated,
+      lipSyncMode: this._stateMachine.getLipSyncSnapshot().mode,
+    };
+  }
+
+  public getMotionPlaybackState(): MotionPlaybackState {
+    return {
+      hasMotion: this._loadedAnimation !== null,
+      name: this._loadedAnimationName,
+      isPlaying:
+        this._loadedAnimation !== null && this._mmdRuntime.isAnimationPlaying,
+      currentTime: this._mmdRuntime.currentTime,
+      duration: this._mmdRuntime.animationDuration,
+      speed: this._motionSpeed,
+      loop: this._motionLoop,
+    };
+  }
+
+  public getExpressionState(): {
+    activePreset: string;
+    morphValues: Record<string, number>;
+  } {
+    return {
+      activePreset: this._activeExpressionPreset,
+      morphValues: Object.fromEntries(this._morphWeights),
+    };
+  }
+
+  public async captureFrame(options?: {
+    maxWidth?: number;
+    format?: "png" | "jpeg";
+    quality?: number;
+  }): Promise<CapturedFrameResult> {
+    if (this._disposed) {
+      throw new Error("ViewerEngine is disposed.");
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const timer = window.setTimeout(done, 100);
+      window.requestAnimationFrame(() => {
+        window.clearTimeout(timer);
+        done();
+      });
+    });
+
+    if (this._disposed) {
+      throw new Error("ViewerEngine is disposed.");
+    }
+
+    this._scene.render();
+
+    const srcW = this._canvas.width;
+    const srcH = this._canvas.height;
+    if (srcW <= 0 || srcH <= 0) {
+      throw new Error("Viewport canvas has zero dimensions.");
+    }
+
+    const format = options?.format === "jpeg" ? "jpeg" : "png";
+    const mimeType = format === "jpeg" ? "image/jpeg" : "image/png";
+    const quality = Math.max(0.1, Math.min(1, options?.quality ?? 0.92));
+    const maxWidth = options?.maxWidth ?? 1280;
+
+    let outW = srcW;
+    let outH = srcH;
+    let dataUrl: string;
+
+    if (maxWidth > 0 && srcW > maxWidth) {
+      outW = Math.round(maxWidth);
+      outH = Math.max(1, Math.round((srcH * outW) / srcW));
+      const offscreen = document.createElement("canvas");
+      offscreen.width = outW;
+      offscreen.height = outH;
+      const ctx = offscreen.getContext("2d");
+      if (!ctx) {
+        throw new Error("Failed to acquire 2D context for frame downscaling.");
+      }
+      ctx.clearRect(0, 0, outW, outH);
+      ctx.drawImage(this._canvas, 0, 0, outW, outH);
+      dataUrl = offscreen.toDataURL(mimeType, quality);
+    } else {
+      dataUrl = this._canvas.toDataURL(mimeType, quality);
+    }
+
+    const commaIdx = dataUrl.indexOf(",");
+    const dataBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    return { dataBase64, mimeType, width: outW, height: outH };
   }
 
   /**
@@ -822,6 +1079,7 @@ export class ViewerEngine {
     this._loadedAnimation = animation;
     this._loadedAnimationName = displayName;
     this._userPaused = false;
+    this._stateMachine.setProceduralBlendMs(undefined);
 
     if (this._mmdModel) {
       this._bindAnimationToModel(animation);
@@ -830,6 +1088,129 @@ export class ViewerEngine {
     }
 
     this._emitMotionState(true);
+    this._emitCompanionState(true);
+  }
+
+  public async loadMotionFromUrl(
+    url: string,
+    displayName: string,
+    format: "vmd" | "bvmd",
+    options?: { loop?: boolean; blendMs?: number }
+  ): Promise<MotionPlaybackState> {
+    if (this._disposed) {
+      throw new Error("ViewerEngine is disposed.");
+    }
+
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch motion clip (${response.status} ${response.statusText})`
+      );
+    }
+    const buffer = await response.arrayBuffer();
+    if (this._disposed) {
+      throw new Error("ViewerEngine is disposed.");
+    }
+
+    let animation: MmdAnimation;
+    if (format === "bvmd") {
+      const loader = new BvmdLoader(this._scene);
+      animation = loader.loadFromBuffer(displayName, buffer);
+    } else {
+      const loader = new VmdLoader(this._scene);
+      animation = await loader.loadFromBufferAsync(displayName, buffer);
+    }
+
+    if (this._disposed) {
+      throw new Error("ViewerEngine is disposed.");
+    }
+
+    this._loadedAnimation = animation;
+    this._loadedAnimationName = displayName;
+    this._userPaused = false;
+    this._motionLoop = options?.loop ?? true;
+    this._stateMachine.setProceduralBlendMs(options?.blendMs);
+
+    if (this._mmdModel) {
+      this._bindAnimationToModel(animation);
+      await this._mmdRuntime.seekAnimation(0, true);
+      await this._mmdRuntime.playAnimation();
+    }
+
+    this._emitMotionState(true);
+    this._emitCompanionState(true);
+    return this.getMotionPlaybackState();
+  }
+
+  public playBuiltinAnimation(
+    clipId: string,
+    options?: { loop?: boolean; blendMs?: number }
+  ): {
+    animState: CompanionStateSnapshot["animState"];
+    loop: boolean;
+    blendMs: number;
+  } {
+    const normalized = clipId.trim().toLowerCase();
+    const blendMs = options?.blendMs ?? 180;
+
+    if (normalized === "idle") {
+      this._stateMachine.setProceduralBlendMs(blendMs);
+      this._stateMachine.clearReaction(blendMs);
+      if (this._loadedAnimation) {
+        this.clearMotion(blendMs);
+      }
+      this._emitCompanionState(true);
+      return {
+        animState: this._stateMachine.state,
+        loop: options?.loop ?? true,
+        blendMs,
+      };
+    }
+
+    const mappedKind: ReactionKind | null =
+      normalized === "wave"
+        ? "wave_r"
+        : normalized === "headpat" ||
+            normalized === "face_poke" ||
+            normalized === "torso_poke" ||
+            normalized === "wave_l" ||
+            normalized === "wave_r" ||
+            normalized === "nod" ||
+            normalized === "shake_head"
+          ? (normalized as ReactionKind)
+          : null;
+
+    if (!mappedKind) {
+      throw new Error(`Unknown built-in animation clip "${clipId}".`);
+    }
+
+    if (this._loadedAnimation) {
+      this.clearMotion(blendMs);
+    }
+
+    const defaultDurationMap: Record<ReactionKind, number> = {
+      headpat: 1.45,
+      face_poke: 1.25,
+      torso_poke: 1.2,
+      wave_l: 1.5,
+      wave_r: 1.5,
+      nod: 1.15,
+      shake_head: 1.2,
+    };
+
+    const loop = options?.loop ?? false;
+    this._stateMachine.triggerReaction(
+      mappedKind,
+      defaultDurationMap[mappedKind],
+      { loop, blendMs }
+    );
+    this._emitCompanionState(true);
+
+    return {
+      animState: this._stateMachine.state,
+      loop,
+      blendMs,
+    };
   }
 
   public async togglePlayPause(): Promise<void> {
@@ -869,7 +1250,8 @@ export class ViewerEngine {
     this._emitMotionState(true);
   }
 
-  public clearMotion(): void {
+  public clearMotion(blendMs?: number): void {
+    this._stateMachine.setProceduralBlendMs(blendMs);
     this._mmdRuntime.pauseAnimation();
     this._userPaused = false;
     if (this._mmdModel && this._activeAnimHandle !== null) {
@@ -880,9 +1262,11 @@ export class ViewerEngine {
     this._loadedAnimation = null;
     this._loadedAnimationName = null;
     this._emitMotionState(true);
+    this._emitCompanionState(true);
   }
 
   public setMorphWeight(morphName: string, weight: number): void {
+    this._stateMachine.clearExpressionTarget();
     const clamped = Math.max(0, Math.min(1, weight));
     if (clamped === 0) {
       this._morphWeights.delete(morphName);
@@ -893,12 +1277,15 @@ export class ViewerEngine {
   }
 
   public resetMorphs(): void {
+    this._stateMachine.clearExpressionTarget();
+    this._activeExpressionPreset = "neutral";
     this._morphWeights.clear();
     this._mmdModel?.morph.resetMorphWeights();
   }
 
   public applyExpressionPreset(presetId: ExpressionPresetId): Record<string, number> {
     this.resetMorphs();
+    this._activeExpressionPreset = presetId;
     if (!this._activeCharacter || presetId === "neutral") {
       return {};
     }
@@ -910,6 +1297,86 @@ export class ViewerEngine {
       this.setMorphWeight(name, weight);
     }
     return resolved;
+  }
+
+  public setExpression(
+    preset: string,
+    weight = 1.0,
+    durationMs?: number
+  ): {
+    preset: string;
+    weight: number;
+    durationMs: number | null;
+    appliedMorphs: Record<string, number>;
+  } {
+    if (!this._activeCharacter) {
+      throw new Error("No character is currently loaded.");
+    }
+
+    const clampedWeight = Math.max(0, Math.min(1, weight));
+    const trimmed = preset.trim();
+    const lower = trimmed.toLowerCase();
+    const availableMorphs = this._activeCharacter.getMorphNames();
+
+    let targetMorphs: Record<string, number> = {};
+    let resolvedPresetName = trimmed;
+
+    if (lower === "neutral" || clampedWeight <= 0.001) {
+      resolvedPresetName = "neutral";
+      targetMorphs = {};
+    } else {
+      const presetDef = EXPRESSION_PRESETS.find((p) => p.id === lower);
+      if (presetDef) {
+        resolvedPresetName = presetDef.id;
+        const baseResolved = resolvePresetMorphWeights(
+          presetDef.id,
+          availableMorphs
+        );
+        for (const [k, v] of Object.entries(baseResolved)) {
+          targetMorphs[k] = Number((v * clampedWeight).toFixed(3));
+        }
+      } else {
+        const exactMorph =
+          availableMorphs.find((m) => m === trimmed) ??
+          availableMorphs.find((m) => m.toLowerCase() === lower);
+        if (!exactMorph) {
+          throw new Error(
+            `Unknown expression preset or morph "${preset}". Valid presets: ${EXPRESSION_PRESETS.map((p) => p.id).join(", ")}.`
+          );
+        }
+        resolvedPresetName = exactMorph;
+        targetMorphs = { [exactMorph]: Number(clampedWeight.toFixed(3)) };
+      }
+    }
+
+    this._activeExpressionPreset = resolvedPresetName;
+    const effectiveDuration =
+      durationMs !== undefined && durationMs > 0 ? durationMs : null;
+
+    this._stateMachine.setExpressionTarget(this._morphWeights, targetMorphs, {
+      durationMs: effectiveDuration ?? undefined,
+      blendMs: 180,
+      onApply: (weights) => {
+        const snapshot: Record<string, number> = {};
+        for (const [k, v] of weights) {
+          snapshot[k] = Number(v.toFixed(3));
+        }
+        this._onExpressionChange?.(this._activeExpressionPreset, snapshot);
+      },
+      onExpire: () => {
+        this._activeExpressionPreset = "neutral";
+        this._onExpressionChange?.("neutral", {});
+      },
+    });
+
+    this._onExpressionChange?.(resolvedPresetName, targetMorphs);
+
+    return {
+      preset: resolvedPresetName,
+      weight: Number(clampedWeight.toFixed(3)),
+      durationMs: effectiveDuration,
+      appliedMorphs: targetMorphs,
+    };
   }
 
   public setCameraPreset(preset: CameraPreset, animate = true): void {
@@ -930,6 +1397,17 @@ export class ViewerEngine {
       },
       to: pose,
     };
+  }
+
+  public async setCameraPresetAsync(
+    preset: CameraPreset,
+    animate = true
+  ): Promise<CameraStateSnapshot> {
+    this.setCameraPreset(preset, animate);
+    if (animate) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 265));
+    }
+    return this.getCameraState();
   }
 
   public async loadCharacter(
@@ -962,6 +1440,7 @@ export class ViewerEngine {
     this._clearActiveCharacter();
     this._activeCharacter = nextHandle;
     this._morphWeights.clear();
+    this._activeExpressionPreset = "neutral";
 
     for (const mesh of nextHandle.meshes) {
       this._shadowGenerator.addShadowCaster(mesh, false);
@@ -1180,15 +1659,7 @@ export class ViewerEngine {
     if (!force && nowMs - this._lastMotionEmitMs < 66) return;
     this._lastMotionEmitMs = nowMs;
 
-    this._onMotionStateChange({
-      hasMotion: this._loadedAnimation !== null,
-      name: this._loadedAnimationName,
-      isPlaying: this._loadedAnimation !== null && this._mmdRuntime.isAnimationPlaying,
-      currentTime: this._mmdRuntime.currentTime,
-      duration: this._mmdRuntime.animationDuration,
-      speed: this._motionSpeed,
-      loop: this._motionLoop,
-    });
+    this._onMotionStateChange(this.getMotionPlaybackState());
   }
 
   private _clearActiveCharacter(): void {
@@ -1635,17 +2106,9 @@ export class ViewerEngine {
     if (!this._onCompanionStateChange) return;
     if (!force && nowMs - this._lastCompanionEmitMs < 80) return;
 
-    const snapshot: CompanionStateSnapshot = {
-      animState: this._stateMachine.state,
-      activeReaction: this._stateMachine.activeReaction,
-      lookAtEnabled: this._lookAtController.enabled,
-      hitboxesVisible: this._hitboxManager.debugVisible,
-      hoveredPart: this._hoveredPart,
-      isDraggingCharacter: this._isDraggingCharacter,
-      speakingSimulated: this._stateMachine.speakingSimulated,
-    };
+    const snapshot = this.getCompanionStateSnapshot();
 
-    const sig = `${snapshot.animState}|${snapshot.activeReaction}|${snapshot.lookAtEnabled}|${snapshot.hitboxesVisible}|${snapshot.hoveredPart}|${snapshot.isDraggingCharacter}|${snapshot.speakingSimulated}`;
+    const sig = `${snapshot.animState}|${snapshot.activeReaction}|${snapshot.lookAtEnabled}|${snapshot.hitboxesVisible}|${snapshot.hoveredPart}|${snapshot.isDraggingCharacter}|${snapshot.speakingSimulated}|${snapshot.lipSyncMode ?? ""}`;
     if (!force && sig === this._lastCompanionSig) return;
 
     this._lastCompanionEmitMs = nowMs;

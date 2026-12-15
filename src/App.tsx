@@ -11,6 +11,10 @@ import {
 import type { AssetCatalog, AuxTextureSlot, CharacterCatalogEntry } from "./types/catalog";
 import { FloatingHudWindow } from "./components/FloatingHudWindow";
 import {
+  type McpBridgeStatus,
+  McpViewportBridge,
+} from "./platform/mcpBridge";
+import {
   BROWSER_CAPABILITIES,
   getAssetsBaseUrl,
   getOverlayCapabilities,
@@ -108,12 +112,26 @@ function formatTime(seconds: number): string {
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<ViewerEngine | null>(null);
+  const mcpBridgeRef = useRef<McpViewportBridge | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasAutoLoadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   const [catalog, setCatalog] = useState<CharacterCatalogEntry[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [activeVariantId, setActiveVariantId] = useState<string | null>(null);
   const [activeInfo, setActiveInfo] = useState<LoadedCharacterInfo | null>(null);
+  const [mcpEnabled, setMcpEnabled] = useState(() => {
+    if (typeof window === "undefined") return true;
+    return new URLSearchParams(window.location.search).get("mcp") !== "off";
+  });
+  const [mcpStatus, setMcpStatus] = useState<McpBridgeStatus>({
+    state: "connecting",
+    url: "ws://127.0.0.1:17890",
+    lastCommand: null,
+    lastCommandAtMs: null,
+  });
 
   const [railOpen, setRailOpen] = useState(true);
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
@@ -157,13 +175,99 @@ export function App() {
     useState<MotionPlaybackState>(INITIAL_MOTION_STATE);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  const [activePreset, setActivePreset] = useState<ExpressionPresetId>("neutral");
+  const [activePreset, setActivePreset] = useState<string>("neutral");
   const [morphValues, setMorphValues] = useState<Record<string, number>>({});
   const [morphFilter, setMorphFilter] = useState("");
 
   const [loadingLabel, setLoadingLabel] = useState<string | null>(null);
   const [loadPercent, setLoadPercent] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const latestStateRef = useRef({
+    catalog,
+    selectedId,
+    activeVariantId,
+    activeInfo,
+    backdrop,
+    shaderSettings,
+    activeLightingPreset,
+    physicsEnabled,
+    idleEnabled,
+    outlinesEnabled,
+    wireframe,
+    controlsVisible,
+  });
+  latestStateRef.current = {
+    catalog,
+    selectedId,
+    activeVariantId,
+    activeInfo,
+    backdrop,
+    shaderSettings,
+    activeLightingPreset,
+    physicsEnabled,
+    idleEnabled,
+    outlinesEnabled,
+    wireframe,
+    controlsVisible,
+  };
+
+  const loadCharacterEntry = useCallback(
+    async (
+      entry: CharacterCatalogEntry,
+      variantId: string | null = null,
+      options?: { selectId?: string }
+    ): Promise<LoadedCharacterInfo | null> => {
+      const engine = engineRef.current;
+      if (!engine) return null;
+
+      const seq = ++loadSeqRef.current;
+      setSelectedId(options?.selectId ?? entry.id);
+      setActiveVariantId(variantId);
+      setLoadingLabel(`Loading ${entry.name}…`);
+      setLoadPercent(null);
+      setErrorMsg(null);
+      setActivePreset("neutral");
+      setMorphValues({});
+
+      try {
+        const info = await engine.loadCharacter(
+          entry,
+          ASSETS_BASE_URL,
+          (loaded, total) => {
+            if (seq !== loadSeqRef.current) return;
+            if (total > 0) {
+              setLoadPercent(Math.min(100, Math.round((loaded / total) * 100)));
+            }
+          }
+        );
+
+        if (seq !== loadSeqRef.current) {
+          return info;
+        }
+
+        if (info) {
+          setActiveInfo(info);
+          latestStateRef.current.activeInfo = info;
+        }
+        latestStateRef.current.activeVariantId = variantId;
+        setLoadingLabel(null);
+        setLoadPercent(null);
+        mcpBridgeRef.current?.sendReadyUpdate();
+        return info;
+      } catch (err) {
+        if (seq === loadSeqRef.current) {
+          setLoadingLabel(null);
+          setLoadPercent(null);
+          setErrorMsg(
+            `Failed to load ${entry.name}: ${(err as Error).message}`
+          );
+        }
+        throw err;
+      }
+    },
+    []
+  );
 
   const fetchCatalog = useCallback(async () => {
     setCatalogLoading(true);
@@ -206,6 +310,7 @@ export function App() {
     engine.setCompanionStateListener(setCompanionState);
     engine.setInteractionListener((evt) => {
       setInteractionLog((prev) => [evt, ...prev].slice(0, 12));
+      mcpBridgeRef.current?.pushInteraction(evt);
     });
     engine.setCharacterScaleListener((scale) => {
       setCharacterScale(scale);
@@ -213,17 +318,204 @@ export function App() {
     engine.setCharacterRotationListener((rot) => {
       setCharacterRotation(rot);
     });
+    engine.setExpressionChangeListener((preset, morphs) => {
+      setActivePreset(preset);
+      setMorphValues(morphs);
+    });
     engineRef.current = engine;
+    hasAutoLoadedRef.current = false;
+
+    const bridge = new McpViewportBridge({
+      enabled: mcpEnabled,
+      getReadyPayload: () => {
+        const snap = latestStateRef.current;
+        return {
+          runtime: IS_TAURI ? "tauri" : "browser",
+          viewport: engine.getViewportDimensions(),
+          activeCharacterId: snap.activeInfo?.entry.id ?? null,
+          activeVariantId: snap.activeVariantId,
+        };
+      },
+      onStatusChange: (status) => {
+        setMcpStatus(status);
+      },
+      handlers: {
+        load_character: async (params) => {
+          hasAutoLoadedRef.current = true;
+          const variantId = params.variantId ?? null;
+          const selectId = latestStateRef.current.catalog.some(
+            (c) => c.id === params.entry.id
+          )
+            ? params.entry.id
+            : params.characterId;
+          const info = await loadCharacterEntry(
+            params.entry as CharacterCatalogEntry,
+            variantId,
+            { selectId }
+          );
+          if (!info) {
+            throw new Error("Character load was superseded or aborted.");
+          }
+          const morphSet = new Set(info.morphNames);
+          const availableVisemes = VOWEL_VISEMES.flatMap((v) => {
+            const match = v.candidates.find((c) => morphSet.has(c));
+            return match ? [match] : [];
+          });
+          return {
+            loaded: true,
+            characterId: params.characterId,
+            variantId,
+            name: info.entry.name,
+            format: info.stats.format,
+            stats: {
+              meshCount: info.stats.meshCount,
+              vertexCount: info.stats.vertexCount,
+              materialCount: info.stats.materialCount,
+              boneCount: info.stats.boneCount,
+              morphCount: info.stats.morphCount,
+              loadMs: info.stats.loadMs,
+              auxBoundCount: info.stats.auxBoundCount,
+            },
+            morphCount: info.morphNames.length,
+            availableVisemes,
+          };
+        },
+        play_animation: async (params) => {
+          if (params.kind === "motion_file") {
+            if (!params.motionUrl || !params.format) {
+              throw new Error(
+                "Missing motionUrl or format for motion_file animation."
+              );
+            }
+            const state = await engine.loadMotionFromUrl(
+              encodeStorePath(params.motionUrl),
+              params.displayName ?? params.clipId,
+              params.format,
+              {
+                loop: params.loop,
+                blendMs: params.blendMs,
+              }
+            );
+            return {
+              clipId: params.clipId,
+              kind: "motion_file",
+              animState: engine.getCompanionStateSnapshot().animState,
+              loop: state.loop,
+              blendMs: params.blendMs ?? 180,
+              durationSec: Number(state.duration.toFixed(3)),
+            };
+          }
+
+          const res = engine.playBuiltinAnimation(params.clipId, {
+            loop: params.loop,
+            blendMs: params.blendMs,
+          });
+          return {
+            clipId: params.clipId,
+            kind: "builtin",
+            animState: res.animState,
+            loop: res.loop,
+            blendMs: res.blendMs,
+          };
+        },
+        set_expression: async (params) => {
+          return engine.setExpression(
+            params.preset,
+            params.weight ?? 1.0,
+            params.durationMs
+          );
+        },
+        set_speaking_state: async (params) => {
+          return engine.setSpeakingState({
+            active: params.active,
+            amplitude: params.amplitude,
+            viseme: params.viseme,
+            weights: params.weights,
+            keyframes: params.keyframes,
+            durationMs: params.durationMs,
+          });
+        },
+        move_character: async (params) => {
+          return engine.moveCharacter(
+            params.x,
+            params.y,
+            params.scale,
+            params.coordinateSpace ?? "normalized"
+          );
+        },
+        set_camera: async (params) => {
+          const camera = await engine.setCameraPresetAsync(
+            params.preset,
+            params.animate ?? true
+          );
+          return {
+            preset: params.preset,
+            camera,
+          };
+        },
+        get_viewer_state: async () => {
+          const snap = latestStateRef.current;
+          return {
+            connected: true,
+            runtime: IS_TAURI ? "tauri" : "browser",
+            viewport: engine.getViewportDimensions(),
+            activeCharacter: snap.activeInfo
+              ? {
+                  id: snap.activeInfo.entry.id,
+                  name: snap.activeInfo.entry.name,
+                  variantId: snap.activeVariantId,
+                  format: snap.activeInfo.stats.format,
+                  boneCount: snap.activeInfo.stats.boneCount,
+                  morphCount: snap.activeInfo.stats.morphCount,
+                }
+              : null,
+            transform: engine.getCharacterTransform(),
+            camera: engine.getCameraState(),
+            companion: engine.getCompanionStateSnapshot(),
+            lipSync: engine.getLipSyncSnapshot(),
+            expression: engine.getExpressionState(),
+            motion: engine.getMotionPlaybackState(),
+            render: {
+              backdrop: snap.backdrop,
+              shaderMode: snap.shaderSettings.mode,
+              lightingPreset: snap.activeLightingPreset,
+              physicsEnabled: snap.physicsEnabled,
+              idleEnabled: snap.idleEnabled,
+              outlinesEnabled: snap.outlinesEnabled,
+              wireframe: snap.wireframe,
+              controlsVisible: snap.controlsVisible,
+            },
+          };
+        },
+        capture_frame: async (params) => {
+          return engine.captureFrame({
+            maxWidth: params.maxWidth,
+            format: params.format,
+            quality: params.quality,
+          });
+        },
+      },
+    });
+    mcpBridgeRef.current = bridge;
+
     return () => {
+      hasAutoLoadedRef.current = false;
+      bridge.dispose();
+      mcpBridgeRef.current = null;
       engine.setMotionStateListener(null);
       engine.setCompanionStateListener(null);
       engine.setInteractionListener(null);
       engine.setCharacterScaleListener(null);
       engine.setCharacterRotationListener(null);
+      engine.setExpressionChangeListener(null);
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [loadCharacterEntry]);
+
+  useEffect(() => {
+    mcpBridgeRef.current?.setEnabled(mcpEnabled);
+  }, [mcpEnabled]);
 
   useEffect(() => {
     engineRef.current?.setBackdrop(backdrop);
@@ -318,48 +610,18 @@ export function App() {
     engineRef.current?.setShaderSettings(shaderSettings);
   }, [shaderSettings]);
 
-  const selectedEntry = useMemo(
-    () => catalog.find((entry) => entry.id === selectedId) ?? null,
-    [catalog, selectedId]
-  );
-
   useEffect(() => {
-    const engine = engineRef.current;
-    if (!engine || !selectedEntry) return;
-
-    let cancelled = false;
-    setLoadingLabel(`Loading ${selectedEntry.name}…`);
-    setLoadPercent(null);
-    setErrorMsg(null);
-    setActivePreset("neutral");
-    setMorphValues({});
-
-    engine
-      .loadCharacter(selectedEntry, ASSETS_BASE_URL, (loaded, total) => {
-        if (cancelled) return;
-        if (total > 0) {
-          setLoadPercent(Math.min(100, Math.round((loaded / total) * 100)));
-        }
-      })
-      .then((info) => {
-        if (cancelled) return;
-        if (info) {
-          setActiveInfo(info);
-        }
-        setLoadingLabel(null);
-        setLoadPercent(null);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setLoadingLabel(null);
-        setLoadPercent(null);
-        setErrorMsg(`Failed to load ${selectedEntry.name}: ${(err as Error).message}`);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedEntry]);
+    if (hasAutoLoadedRef.current || !engineRef.current || catalog.length === 0) {
+      return;
+    }
+    hasAutoLoadedRef.current = true;
+    const target =
+      (selectedId && catalog.find((entry) => entry.id === selectedId)) ||
+      catalog[0];
+    if (target) {
+      void loadCharacterEntry(target, null).catch(() => {});
+    }
+  }, [catalog, selectedId, loadCharacterEntry]);
 
   const handleTogglePhysics = async () => {
     const engine = engineRef.current;
@@ -566,7 +828,10 @@ export function App() {
                       <button
                         type="button"
                         className={`char-card ${isActive ? "active" : ""}`}
-                        onClick={() => setSelectedId(entry.id)}
+                        onClick={() => {
+                          hasAutoLoadedRef.current = true;
+                          void loadCharacterEntry(entry, null).catch(() => {});
+                        }}
                       >
                         <div className="char-thumb">
                           {entry.portraitPath ? (
@@ -893,6 +1158,45 @@ export function App() {
                   Hover:{" "}
                   <strong>{companionState.hoveredPart ?? "none"}</strong>
                 </span>
+              </div>
+
+              <div className="mcp-status-row">
+                <span
+                  className={`companion-badge mcp-badge ${mcpStatus.state}`}
+                  title={mcpStatus.url}
+                >
+                  MCP:{" "}
+                  <strong>
+                    {mcpStatus.state === "connected"
+                      ? "Connected"
+                      : mcpStatus.state === "connecting"
+                        ? "Connecting"
+                        : mcpStatus.state === "disabled"
+                          ? "Off"
+                          : "Waiting"}
+                  </strong>
+                </span>
+                {mcpStatus.lastCommand && (
+                  <span className="companion-badge" title={mcpStatus.url}>
+                    Last: <strong>{mcpStatus.lastCommand}</strong>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className={`pill-btn ${mcpEnabled ? "active" : ""}`}
+                  onClick={() => setMcpEnabled((v) => !v)}
+                >
+                  {mcpEnabled ? "Bridge ON" : "Bridge OFF"}
+                </button>
+                {mcpEnabled && mcpStatus.state !== "connected" && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => mcpBridgeRef.current?.reconnectNow()}
+                  >
+                    Reconnect
+                  </button>
+                )}
               </div>
 
               <div className="companion-toggles">
