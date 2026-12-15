@@ -1,22 +1,25 @@
 import type { Camera } from "@babylonjs/core/Cameras/camera";
 import "@babylonjs/core/Culling/ray";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
-import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
-import type { IMmdModel } from "babylon-mmd/esm/Runtime/IMmdModel";
-import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-const NECK_CANDIDATES = ["首", "neck", "Neck"] as const;
-const HEAD_CANDIDATES = ["頭", "head", "Head"] as const;
-const LEFT_EYE_CANDIDATES = ["左目", "eye_l", "Eye_L", "LeftEye"] as const;
-const RIGHT_EYE_CANDIDATES = ["右目", "eye_r", "Eye_R", "RightEye"] as const;
+import type { CharacterRigBone, CharacterRigModel } from "./types";
+
+const NECK_CANDIDATES = ["首", "neck", "Neck", "mixamorig:Neck", "neck_01"] as const;
+const HEAD_CANDIDATES = ["頭", "head", "Head", "mixamorig:Head", "Bip001 Head", "head_01"] as const;
+const LEFT_EYE_CANDIDATES = ["左目", "eye_l", "Eye_L", "LeftEye", "leftEye", "eye.L"] as const;
+const RIGHT_EYE_CANDIDATES = ["右目", "eye_r", "Eye_R", "RightEye", "rightEye", "eye.R"] as const;
 
 function findBone(
-  bones: readonly IMmdRuntimeBone[],
+  bones: readonly CharacterRigBone[],
   candidates: readonly string[]
-): IMmdRuntimeBone | null {
+): CharacterRigBone | null {
   for (const name of candidates) {
-    const found = bones.find((b) => b.name === name);
+    const lower = name.toLowerCase();
+    const found =
+      bones.find((b) => b.name === name) ??
+      bones.find((b) => b.name.toLowerCase() === lower);
     if (found) return found;
   }
   return null;
@@ -32,13 +35,13 @@ function clamp(v: number, min: number, max: number): number {
  */
 export class LookAtController {
   private _enabled = true;
-  private _model: IMmdModel | null = null;
-  private _rootMesh: AbstractMesh | null = null;
+  private _model: CharacterRigModel | null = null;
+  private _rootMesh: TransformNode | null = null;
 
-  private _neckBone: IMmdRuntimeBone | null = null;
-  private _headBone: IMmdRuntimeBone | null = null;
-  private _leftEyeBone: IMmdRuntimeBone | null = null;
-  private _rightEyeBone: IMmdRuntimeBone | null = null;
+  private _neckBone: CharacterRigBone | null = null;
+  private _headBone: CharacterRigBone | null = null;
+  private _leftEyeBone: CharacterRigBone | null = null;
+  private _rightEyeBone: CharacterRigBone | null = null;
 
   private _pointerActive = false;
   private _pointerX = 0;
@@ -66,7 +69,7 @@ export class LookAtController {
     this._enabled = enabled;
   }
 
-  public attach(model: IMmdModel | null, rootMesh: AbstractMesh | null): void {
+  public attach(model: CharacterRigModel | null, rootMesh: TransformNode | null): void {
     this._model = model;
     this._rootMesh = rootMesh;
     this._headYaw = 0;

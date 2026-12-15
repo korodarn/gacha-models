@@ -1,10 +1,8 @@
 import { Space } from "@babylonjs/core/Maths/math.axis";
 import { Quaternion } from "@babylonjs/core/Maths/math.vector";
 import type { Camera } from "@babylonjs/core/Cameras/camera";
-import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
-import type { IMmdModel } from "babylon-mmd/esm/Runtime/IMmdModel";
-import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import { resolvePresetMorphWeights } from "./expressions";
 import {
@@ -17,6 +15,8 @@ import { ProceduralIdleController } from "./proceduralIdle";
 import type {
   AnimationState,
   BodyPartId,
+  CharacterRigBone,
+  CharacterRigModel,
   ExpressionPresetId,
 } from "./types";
 
@@ -49,20 +49,20 @@ interface ExpressionTransition {
   onApply?: (weights: Map<string, number>) => void;
 }
 
-const CONTROLLED_BONE_NAMES = [
-  "上半身",
-  "上半身2",
-  "首",
-  "頭",
-  "左肩",
-  "右肩",
-  "左目",
-  "右目",
-  "左腕",
-  "左ひじ",
-  "右腕",
-  "右ひじ",
-] as const;
+const CONTROLLED_BONE_CANDIDATES: Record<string, readonly string[]> = {
+  上半身: ["上半身", "spine", "Spine", "spine_01", "mixamorig:Spine"],
+  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "spine_02", "spine_03", "mixamorig:Spine2"],
+  首: ["首", "neck", "Neck", "neck_01", "mixamorig:Neck"],
+  頭: ["頭", "head", "Head", "head_01", "Bip001 Head", "mixamorig:Head"],
+  左肩: ["左肩", "leftShoulder", "LeftShoulder", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
+  右肩: ["右肩", "rightShoulder", "RightShoulder", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
+  左目: ["左目", "eye_l", "Eye_L", "LeftEye", "leftEye", "eye.L"],
+  右目: ["右目", "eye_r", "Eye_R", "RightEye", "rightEye", "eye.R"],
+  左腕: ["左腕", "leftUpperArm", "LeftUpperArm", "upperarm_l", "mixamorig:LeftArm"],
+  左ひじ: ["左ひじ", "leftLowerArm", "LeftLowerArm", "lowerarm_l", "mixamorig:LeftForeArm"],
+  右腕: ["右腕", "rightUpperArm", "RightUpperArm", "upperarm_r", "mixamorig:RightArm"],
+  右ひじ: ["右ひじ", "rightLowerArm", "RightLowerArm", "lowerarm_r", "mixamorig:RightForeArm"],
+};
 
 function smoothstep01(t: number): number {
   const c = Math.max(0, Math.min(1, t));
@@ -80,9 +80,9 @@ export class AnimationStateMachine {
   private readonly _lookAt: LookAtController;
   private readonly _lipSync = new LipSyncController();
 
-  private _model: IMmdModel | null = null;
+  private _model: CharacterRigModel | null = null;
   private _availableMorphs: string[] = [];
-  private _bones = new Map<string, IMmdRuntimeBone>();
+  private _bones = new Map<string, CharacterRigBone>();
   private _blendedBones = new Map<string, Quaternion>();
   private _reactionMorphOwned = new Set<string>();
 
@@ -149,8 +149,8 @@ export class AnimationStateMachine {
   }
 
   public attach(
-    model: IMmdModel | null,
-    rootMesh: AbstractMesh | null,
+    model: CharacterRigModel | null,
+    rootMesh: TransformNode | null,
     availableMorphs: readonly string[]
   ): void {
     this._clearReactionMorphs({});
@@ -170,10 +170,22 @@ export class AnimationStateMachine {
 
     if (!model) return;
 
-    for (const bone of model.runtimeBones) {
-      if ((CONTROLLED_BONE_NAMES as readonly string[]).includes(bone.name)) {
-        this._bones.set(bone.name, bone);
-        this._blendedBones.set(bone.name, Quaternion.Identity());
+    for (const [canonicalName, candidates] of Object.entries(CONTROLLED_BONE_CANDIDATES)) {
+      for (const candidate of candidates) {
+        const lower = candidate.toLowerCase();
+        const found =
+          model.runtimeBones.find((b) => b.name === candidate) ??
+          model.runtimeBones.find((b) => b.name.toLowerCase() === lower);
+        if (found) {
+          this._bones.set(canonicalName, found);
+          this._blendedBones.set(canonicalName, Quaternion.Identity());
+          // Also index by the actual bone name if different (used by LookAtController).
+          if (found.name !== canonicalName && !this._bones.has(found.name)) {
+            this._bones.set(found.name, found);
+            this._blendedBones.set(found.name, Quaternion.Identity());
+          }
+          break;
+        }
       }
     }
   }

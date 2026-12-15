@@ -12,15 +12,18 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc -p packages/mcp-server/tsconfig.json --noEmit",
     "pull:wuwa": "node scripts/pull-wuwa.ts",
+    "pull:nte": "node scripts/pull-nte.ts",
     "mcp:build": "tsc -p packages/mcp-server/tsconfig.json",
     "mcp:start": "node packages/mcp-server/dist/index.js",
     "mcp:test": "node scripts/test-mcp.ts",
+    "test": "node --test scripts/test-catalog.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"
   },
   "dependencies": {
     "@babylonjs/core": "^9.18.0",
+    "@babylonjs/loaders": "^9.40.0",
     "@babylonjs/materials": "^9.18.0",
     "@tauri-apps/api": "^2.13.0",
     "babylon-mmd": "1.3.0",

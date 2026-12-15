@@ -6,11 +6,10 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
-import type { IMmdModel } from "babylon-mmd/esm/Runtime/IMmdModel";
-import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-import type { BodyPartId } from "./types";
+import type { BodyPartId, CharacterRigBone, CharacterRigModel } from "./types";
 
 interface HitboxSpec {
   part: BodyPartId;
@@ -24,7 +23,7 @@ interface HitboxSpec {
 const HITBOX_SPECS: readonly HitboxSpec[] = [
   {
     part: "head",
-    boneCandidates: ["頭", "head", "Head"],
+    boneCandidates: ["頭", "head", "Head", "mixamorig:Head", "Bip001 Head", "head_01"],
     shape: "sphere",
     size: [1.85, 1.45, 1.85],
     localOffset: [0, 1.15, 0.08],
@@ -32,7 +31,7 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
   },
   {
     part: "face",
-    boneCandidates: ["頭", "head", "Head"],
+    boneCandidates: ["頭", "head", "Head", "mixamorig:Head", "Bip001 Head", "head_01"],
     shape: "sphere",
     size: [1.45, 1.45, 1.15],
     localOffset: [0, 0.38, -0.62],
@@ -40,7 +39,7 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
   },
   {
     part: "hair",
-    boneCandidates: ["頭", "head", "Head"],
+    boneCandidates: ["頭", "head", "Head", "mixamorig:Head", "Bip001 Head", "head_01"],
     shape: "box",
     size: [2.25, 2.2, 1.55],
     localOffset: [0, 0.2, 0.78],
@@ -48,7 +47,21 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
   },
   {
     part: "torso",
-    boneCandidates: ["上半身2", "上半身", "torso", "spine", "Spine"],
+    boneCandidates: [
+      "上半身2",
+      "上半身",
+      "torso",
+      "upperChest",
+      "UpperChest",
+      "chest",
+      "Chest",
+      "spine_03",
+      "spine_02",
+      "spine",
+      "Spine",
+      "mixamorig:Spine2",
+      "mixamorig:Spine1",
+    ],
     shape: "box",
     size: [2.5, 3.6, 1.85],
     localOffset: [0, 0.1, 0],
@@ -56,7 +69,15 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
   },
   {
     part: "hand_l",
-    boneCandidates: ["左手首", "左ひじ", "LeftHand", "hand_l"],
+    boneCandidates: [
+      "左手首",
+      "左ひじ",
+      "LeftHand",
+      "leftHand",
+      "hand_l",
+      "mixamorig:LeftHand",
+      "Bip001 L Hand",
+    ],
     shape: "sphere",
     size: [1.35, 1.35, 1.35],
     localOffset: [0, 0, 0],
@@ -64,7 +85,15 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
   },
   {
     part: "hand_r",
-    boneCandidates: ["右手首", "右ひじ", "RightHand", "hand_r"],
+    boneCandidates: [
+      "右手首",
+      "右ひじ",
+      "RightHand",
+      "rightHand",
+      "hand_r",
+      "mixamorig:RightHand",
+      "Bip001 R Hand",
+    ],
     shape: "sphere",
     size: [1.35, 1.35, 1.35],
     localOffset: [0, 0, 0],
@@ -74,7 +103,7 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
 
 interface BoundHitbox {
   spec: HitboxSpec;
-  bone: IMmdRuntimeBone;
+  bone: CharacterRigBone;
   mesh: Mesh;
   material: StandardMaterial;
   localOffset: Vector3;
@@ -93,7 +122,7 @@ export interface HitboxPickResult {
  */
 export class HitboxManager {
   private readonly _scene: Scene;
-  private _rootMesh: AbstractMesh | null = null;
+  private _rootMesh: TransformNode | null = null;
   private _hitboxes: BoundHitbox[] = [];
   private _meshToPart = new Map<AbstractMesh, BodyPartId>();
   private _debugVisible = false;
@@ -124,8 +153,8 @@ export class HitboxManager {
   }
 
   public attach(
-    model: IMmdModel | null,
-    rootMesh: AbstractMesh | null,
+    model: CharacterRigModel | null,
+    rootMesh: TransformNode | null,
     characterHeight: number
   ): void {
     this.detach();
@@ -135,9 +164,12 @@ export class HitboxManager {
     const heightScale = Math.max(0.4, characterHeight / 16);
 
     for (const spec of HITBOX_SPECS) {
-      let bone: IMmdRuntimeBone | undefined;
+      let bone: CharacterRigBone | undefined;
       for (const candidate of spec.boneCandidates) {
-        bone = model.runtimeBones.find((b) => b.name === candidate);
+        const lower = candidate.toLowerCase();
+        bone =
+          model.runtimeBones.find((b) => b.name === candidate) ??
+          model.runtimeBones.find((b) => b.name.toLowerCase() === lower);
         if (bone) break;
       }
       if (!bone) continue;

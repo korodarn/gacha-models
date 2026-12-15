@@ -1,28 +1,28 @@
 import { Space } from "@babylonjs/core/Maths/math.axis";
 import { Quaternion } from "@babylonjs/core/Maths/math.vector";
-import type { IMmdModel } from "babylon-mmd/esm/Runtime/IMmdModel";
-import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-const IDLE_BONE_NAMES = [
-  "上半身",
-  "上半身2",
-  "首",
-  "頭",
-  "左肩",
-  "右肩",
-] as const;
+import type { CharacterRigBone, CharacterRigModel } from "./types";
 
-type IdleBoneName = (typeof IDLE_BONE_NAMES)[number];
+const IDLE_BONE_CANDIDATES = {
+  上半身: ["上半身", "spine", "Spine", "spine_01", "mixamorig:Spine"],
+  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "spine_02", "spine_03", "mixamorig:Spine2"],
+  首: ["首", "neck", "Neck", "neck_01", "mixamorig:Neck"],
+  頭: ["頭", "head", "Head", "head_01", "mixamorig:Head"],
+  左肩: ["左肩", "leftShoulder", "LeftShoulder", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
+  右肩: ["右肩", "rightShoulder", "RightShoulder", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
+} as const;
 
-const BLINK_MORPH_CANDIDATES = ["まばたき", "Blink", "blink"] as const;
+type IdleBoneName = keyof typeof IDLE_BONE_CANDIDATES;
+
+const BLINK_MORPH_CANDIDATES = ["まばたき", "Blink", "blink", "eyeBlinkLeft", "Fcl_EYE_Close"] as const;
 
 /**
  * Applies subtle breathing, head/upper-body micro-sway, and randomized eye blinks
  * when a character is idle (no active VMD/BVMD motion playing).
  */
 export class ProceduralIdleController {
-  private _model: IMmdModel | null = null;
-  private _bones = new Map<IdleBoneName, IMmdRuntimeBone>();
+  private _model: CharacterRigModel | null = null;
+  private _bones = new Map<IdleBoneName, CharacterRigBone>();
   private _blinkMorphName: string | null = null;
   private _enabled = true;
   private _timeSec = 0;
@@ -47,7 +47,7 @@ export class ProceduralIdleController {
     }
   }
 
-  public attach(model: IMmdModel | null, availableMorphs: readonly string[]): void {
+  public attach(model: CharacterRigModel | null, availableMorphs: readonly string[]): void {
     this._resetBones();
     this._resetBlink();
     this._model = model;
@@ -59,9 +59,18 @@ export class ProceduralIdleController {
 
     if (!model) return;
 
-    for (const bone of model.runtimeBones) {
-      if ((IDLE_BONE_NAMES as readonly string[]).includes(bone.name)) {
-        this._bones.set(bone.name as IdleBoneName, bone);
+    for (const [role, candidates] of Object.entries(IDLE_BONE_CANDIDATES) as Array<
+      [IdleBoneName, readonly string[]]
+    >) {
+      for (const candidate of candidates) {
+        const lower = candidate.toLowerCase();
+        const found =
+          model.runtimeBones.find((b) => b.name === candidate) ??
+          model.runtimeBones.find((b) => b.name.toLowerCase() === lower);
+        if (found) {
+          this._bones.set(role, found);
+          break;
+        }
       }
     }
 

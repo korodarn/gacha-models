@@ -57,6 +57,72 @@ function clampRect(
   return { x: cx, y: cy, width: w, height: h };
 }
 
+const STORAGE_PREFIX = "gacha-hud-rect-v1:";
+
+interface HudRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number | undefined;
+}
+
+function loadSavedRect(
+  id: string,
+  defaultPos: { x: number; y: number },
+  defaultSize: { width: number; height?: number },
+  minWidth: number,
+  minHeight: number
+): HudRect {
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<HudRect>;
+        if (
+          typeof parsed.x === "number" &&
+          Number.isFinite(parsed.x) &&
+          typeof parsed.y === "number" &&
+          Number.isFinite(parsed.y) &&
+          typeof parsed.width === "number" &&
+          Number.isFinite(parsed.width)
+        ) {
+          const savedHeight =
+            typeof parsed.height === "number" && Number.isFinite(parsed.height)
+              ? parsed.height
+              : undefined;
+          return clampRect(
+            parsed.x,
+            parsed.y,
+            parsed.width,
+            savedHeight,
+            minWidth,
+            minHeight
+          );
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }
+  return clampRect(
+    defaultPos.x,
+    defaultPos.y,
+    defaultSize.width,
+    defaultSize.height,
+    minWidth,
+    minHeight
+  );
+}
+
+function saveRect(id: string, rect: HudRect): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(`${STORAGE_PREFIX}${id}`, JSON.stringify(rect));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 export function FloatingHudWindow({
   id,
   title,
@@ -71,18 +137,17 @@ export function FloatingHudWindow({
   children,
 }: FloatingHudWindowProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [rect, setRect] = useState(() =>
-    clampRect(
-      defaultPos.x,
-      defaultPos.y,
-      defaultSize.width,
-      defaultSize.height,
-      minWidth,
-      minHeight
-    )
+  const [rect, setRect] = useState<HudRect>(() =>
+    loadSavedRect(id, defaultPos, defaultSize, minWidth, minHeight)
   );
   const dragOpRef = useRef<DragOp | null>(null);
   const [isMoving, setIsMoving] = useState(false);
+
+  useEffect(() => {
+    if (!dragOpRef.current) {
+      saveRect(id, rect);
+    }
+  }, [id, rect]);
 
   useEffect(() => {
     const onWindowResize = () => {
@@ -208,6 +273,10 @@ export function FloatingHudWindow({
       if (!dragOpRef.current) return;
       dragOpRef.current = null;
       setIsMoving(false);
+      setRect((prev) => {
+        saveRect(id, prev);
+        return prev;
+      });
     };
 
     window.addEventListener("pointermove", onPointerMove);
@@ -218,7 +287,7 @@ export function FloatingHudWindow({
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
     };
-  }, [collapsed, minWidth, minHeight]);
+  }, [id, collapsed, minWidth, minHeight]);
 
   return (
     <section

@@ -21,7 +21,6 @@ import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPi
 import type { RenderingGroupInfo } from "@babylonjs/core/Rendering/renderingManager";
 import { Scene } from "@babylonjs/core/scene";
 import { ShadowOnlyMaterial } from "@babylonjs/materials/shadowOnly/shadowOnlyMaterial";
-import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 import { BvmdLoader } from "babylon-mmd/esm/Loader/Optimized/bvmdLoader";
 import { VmdLoader } from "babylon-mmd/esm/Loader/vmdLoader";
@@ -49,6 +48,7 @@ import { EXPRESSION_PRESETS, resolvePresetMorphWeights } from "./expressions";
 import { HitboxManager } from "./hitboxManager";
 import type { LipSyncSnapshot, SpeakingInput } from "./lipSyncController";
 import { LookAtController } from "./lookAtController";
+import { GltfCharacterAdapter } from "./gltfAdapter";
 import { MmdCharacterAdapter, registerMmdEngineHooks } from "./mmdAdapter";
 import { ProceduralIdleController } from "./proceduralIdle";
 import type {
@@ -56,6 +56,8 @@ import type {
   BodyPartId,
   CameraPreset,
   CharacterAdapter,
+  CharacterRigBone,
+  CharacterRigModel,
   CompanionStateSnapshot,
   ExpressionPresetId,
   InteractionEvent,
@@ -179,7 +181,7 @@ export class ViewerEngine {
   private _wasmInstance: IMmdWasmInstance | null = null;
   private _physicsEnabled = false;
   private _mmdModel: MmdModel | MmdWasmModel | null = null;
-  private _headBone: IMmdRuntimeBone | null = null;
+  private _headBone: CharacterRigBone | null = null;
   private _characterHeight = 16;
 
   private _loadedAnimation: MmdAnimation | null = null;
@@ -409,6 +411,7 @@ export class ViewerEngine {
         () => this._shaderSettings.mode,
         () => this._shaderSettings.eyeThroughHairAlpha
       ),
+      new GltfCharacterAdapter(),
     ];
 
     this._stateMachine = new AnimationStateMachine(
@@ -1273,14 +1276,16 @@ export class ViewerEngine {
     } else {
       this._morphWeights.set(morphName, clamped);
     }
-    this._mmdModel?.morph.setMorphWeight(morphName, clamped);
+    const rigModel = this._mmdModel ?? this._activeCharacter?.getRigModel() ?? null;
+    rigModel?.morph.setMorphWeight(morphName, clamped);
   }
 
   public resetMorphs(): void {
     this._stateMachine.clearExpressionTarget();
     this._activeExpressionPreset = "neutral";
     this._morphWeights.clear();
-    this._mmdModel?.morph.resetMorphWeights();
+    const rigModel = this._mmdModel ?? this._activeCharacter?.getRigModel() ?? null;
+    rigModel?.morph.resetMorphWeights();
   }
 
   public applyExpressionPreset(presetId: ExpressionPresetId): Record<string, number> {
@@ -1469,11 +1474,9 @@ export class ViewerEngine {
 
     const bounds = nextHandle.getBounds();
     this._characterHeight = bounds.height;
-    this._hitboxManager.attach(
-      this._mmdModel,
-      nextHandle.getMmdMesh(),
-      bounds.height
-    );
+    const activeRig = this._mmdModel ?? nextHandle.getRigModel();
+    const activeRoot = nextHandle.getMmdMesh() ?? nextHandle.rootNode;
+    this._hitboxManager.attach(activeRig, activeRoot, bounds.height);
     this._syncGroundAndShadowToCharacter();
     this._syncHeadBoneUniforms();
     this.setCameraPreset("full", false);
@@ -1558,8 +1561,33 @@ export class ViewerEngine {
     if (!this._activeCharacter) return;
     const mmdMesh = this._activeCharacter.getMmdMesh();
     if (!mmdMesh || !mmdMesh.metadata?.skeleton) {
-      this._stateMachine.attach(null, null, []);
-      this._hitboxManager.detach();
+      const rigModel: CharacterRigModel | null = this._activeCharacter.getRigModel();
+      if (rigModel) {
+        this._headBone =
+          rigModel.runtimeBones.find((b) =>
+            (HEAD_BONE_CANDIDATES as readonly string[]).some(
+              (c) => c.toLowerCase() === b.name.toLowerCase()
+            )
+          ) ?? null;
+        for (const [name, weight] of this._morphWeights) {
+          rigModel.morph.setMorphWeight(name, weight);
+        }
+        this._stateMachine.attach(
+          rigModel,
+          this._activeCharacter.rootNode,
+          this._activeCharacter.getMorphNames()
+        );
+        if (this._characterHeight > 0) {
+          this._hitboxManager.attach(
+            rigModel,
+            this._activeCharacter.rootNode,
+            this._characterHeight
+          );
+        }
+      } else {
+        this._stateMachine.attach(null, null, []);
+        this._hitboxManager.detach();
+      }
       return;
     }
 

@@ -1,6 +1,7 @@
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
-import type { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { Space } from "@babylonjs/core/Maths/math.axis";
+import type { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
 import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
 
@@ -89,12 +90,31 @@ export interface CharacterBounds {
   height: number;
 }
 
+export interface CharacterRigBone {
+  readonly name: string;
+  getWorldMatrixToRef(result: Matrix): Matrix | void;
+  readonly linkedBone: {
+    setRotationQuaternion(quat: Quaternion, space?: Space): void;
+  };
+}
+
+export interface CharacterRigMorphController {
+  setMorphWeight(morphName: string, weight: number): void;
+  resetMorphWeights(): void;
+}
+
+export interface CharacterRigModel {
+  readonly runtimeBones: readonly CharacterRigBone[];
+  readonly morph: CharacterRigMorphController;
+}
+
 export interface LoadedCharacterHandle {
   readonly entry: CharacterCatalogEntry;
   readonly rootNode: TransformNode;
   readonly meshes: AbstractMesh[];
   readonly stats: ModelStats;
   getMmdMesh(): MmdMesh | null;
+  getRigModel(): CharacterRigModel | null;
   getBounds(): CharacterBounds;
   getBoneNames(): string[];
   getMorphNames(): string[];

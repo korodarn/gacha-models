@@ -26,7 +26,7 @@ export interface CharacterCatalogEntry {
   weaponType: string;
   gender: string;
   rarity: number;
-  format: "pmx" | "bpmx" | "glb";
+  format: "pmx" | "bpmx" | "glb" | "gltf";
   /** Path relative to GACHA_ASSETS_ROOT (e.g. "originals/wuwa/yangyang/model/Yangyang.pmx"). */
   modelPath: string;
   /** Path relative to GACHA_ASSETS_ROOT (e.g. "originals/wuwa/yangyang/portrait.png"). */
@@ -44,4 +44,24 @@ export interface AssetCatalog {
   schemaVersion: 1;
   generatedAt: string;
   characters: CharacterCatalogEntry[];
+}
+
+export interface VariantCatalogEntry {
+  variantId: string;
+  characterId: string;
+  game: string;
+  slug: string;
+  name: string;
+  status: string;
+  format: CharacterCatalogEntry["format"];
+  modelPath: string;
+  parentId?: string;
+  requestId?: string;
+  createdAt?: string;
+  notes?: string;
+}
+
+export interface VariantsIndex {
+  generatedAt: string;
+  variants: VariantCatalogEntry[];
 }

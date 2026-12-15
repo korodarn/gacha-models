@@ -34,7 +34,7 @@ interface RawVariantJson {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IMAGE_EXTS = new Set([".png", ".tga", ".bmp", ".jpg", ".jpeg", ".webp"]);
-const MODEL_EXTS = new Set([".pmx", ".bpmx", ".glb"]);
+const MODEL_EXTS = new Set([".pmx", ".bpmx", ".glb", ".gltf"]);
 
 export function resolveAssetsRoot(explicitRoot?: string): string {
   const fromArg = explicitRoot?.trim();
@@ -221,8 +221,14 @@ export async function listVariantsForCharacter(
     if (!resolvedModelFile) continue;
 
     const ext = path.extname(resolvedModelFile).toLowerCase();
-    const format: "pmx" | "bpmx" | "glb" =
-      ext === ".bpmx" ? "bpmx" : ext === ".glb" ? "glb" : "pmx";
+    const format: "pmx" | "bpmx" | "glb" | "gltf" =
+      ext === ".bpmx"
+        ? "bpmx"
+        : ext === ".glb"
+          ? "glb"
+          : ext === ".gltf"
+            ? "gltf"
+            : "pmx";
 
     results.push({
       variantId,

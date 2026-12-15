@@ -1,4 +1,4 @@
-import type { IMmdModel } from "babylon-mmd/esm/Runtime/IMmdModel";
+import type { CharacterRigModel } from "./types";
 
 import { VOWEL_VISEMES } from "./expressions";
 
@@ -198,7 +198,7 @@ function resolveKeyframeVowels(kf: SpeakingKeyframe): Record<VowelId, number> {
  * viseme tokens/weights, or timed `voicebox` keyframe envelopes.
  */
 export class LipSyncController {
-  private _model: IMmdModel | null = null;
+  private _model: CharacterRigModel | null = null;
   private _vowelMorphMap: Partial<Record<VowelId, string>> = {};
   private _ownedMorphs = new Set<string>();
 
@@ -225,7 +225,7 @@ export class LipSyncController {
   }
 
   public attach(
-    model: IMmdModel | null,
+    model: CharacterRigModel | null,
     availableMorphs: readonly string[]
   ): void {
     this._clearOwnedMorphs();

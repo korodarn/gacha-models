@@ -13,6 +13,9 @@ const MIME_TYPES: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".pmx": "application/octet-stream",
   ".bpmx": "application/octet-stream",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json; charset=utf-8",
+  ".bin": "application/octet-stream",
   ".vmd": "application/octet-stream",
   ".bvmd": "application/octet-stream",
   ".png": "image/png",
@@ -54,7 +57,177 @@ function resolveCaseInsensitivePath(root: string, relativeParts: string[]): stri
   return current;
 }
 
+const MODEL_EXTS = new Set([".pmx", ".bpmx", ".glb", ".gltf"]);
+
+function findFirstModelFile(dir: string): string | null {
+  if (!fs.existsSync(dir)) return null;
+  const queue: string[] = [dir];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const fullPath = path.join(current, entry.name);
+      if (entry.isFile() && MODEL_EXTS.has(path.extname(entry.name).toLowerCase())) {
+        return fullPath;
+      }
+      if (entry.isDirectory()) {
+        queue.push(fullPath);
+      }
+    }
+  }
+  return null;
+}
+
+function scanVariantsIndex(assetsRoot: string) {
+  const variantsRoot = path.join(assetsRoot, "variants");
+  const variants: Array<Record<string, unknown>> = [];
+  if (!fs.existsSync(variantsRoot)) {
+    return { generatedAt: new Date().toISOString(), variants };
+  }
+
+  let games: fs.Dirent[] = [];
+  try {
+    games = fs.readdirSync(variantsRoot, { withFileTypes: true });
+  } catch {
+    return { generatedAt: new Date().toISOString(), variants };
+  }
+
+  for (const gameDir of games) {
+    if (!gameDir.isDirectory()) continue;
+    const game = gameDir.name;
+    const gamePath = path.join(variantsRoot, game);
+    let slugs: fs.Dirent[] = [];
+    try {
+      slugs = fs.readdirSync(gamePath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const slugDir of slugs) {
+      if (!slugDir.isDirectory()) continue;
+      const slug = slugDir.name;
+      const slugPath = path.join(gamePath, slug);
+      let variantDirs: fs.Dirent[] = [];
+      try {
+        variantDirs = fs.readdirSync(slugPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const vDir of variantDirs) {
+        if (!vDir.isDirectory()) continue;
+        const variantId = vDir.name;
+        const variantRoot = path.join(slugPath, variantId);
+        const variantJsonPath = path.join(variantRoot, "variant.json");
+        let meta: Record<string, unknown> = {};
+        if (fs.existsSync(variantJsonPath)) {
+          try {
+            meta = JSON.parse(fs.readFileSync(variantJsonPath, "utf8")) as Record<string, unknown>;
+          } catch {
+            meta = {};
+          }
+        }
+
+        const explicitRel =
+          typeof meta.modelPath === "string"
+            ? meta.modelPath
+            : typeof meta.model_path === "string"
+              ? meta.model_path
+              : null;
+        let resolvedModelFile: string | null = null;
+        if (explicitRel) {
+          const fromRoot = path.resolve(assetsRoot, explicitRel);
+          const fromVariant = path.resolve(variantRoot, explicitRel);
+          if (fs.existsSync(fromRoot)) resolvedModelFile = fromRoot;
+          else if (fs.existsSync(fromVariant)) resolvedModelFile = fromVariant;
+        }
+        if (!resolvedModelFile) {
+          resolvedModelFile = findFirstModelFile(path.join(variantRoot, "model"));
+        }
+        if (!resolvedModelFile) continue;
+
+        const ext = path.extname(resolvedModelFile).toLowerCase();
+        const format =
+          ext === ".bpmx" ? "bpmx" : ext === ".glb" ? "glb" : ext === ".gltf" ? "gltf" : "pmx";
+        const modelPath = path.relative(assetsRoot, resolvedModelFile).split(path.sep).join("/");
+        const characterId = `${game}:${slug}`;
+
+        variants.push({
+          variantId,
+          characterId,
+          game,
+          slug,
+          name: typeof meta.name === "string" ? meta.name : variantId,
+          status: typeof meta.status === "string" ? meta.status : "approved",
+          format,
+          modelPath,
+          parentId:
+            typeof meta.parent_id === "string"
+              ? meta.parent_id
+              : typeof meta.parentId === "string"
+                ? meta.parentId
+                : characterId,
+          ...(typeof meta.request_id === "string" || typeof meta.requestId === "string"
+            ? { requestId: meta.request_id ?? meta.requestId }
+            : {}),
+          ...(typeof meta.created_at === "string" || typeof meta.createdAt === "string"
+            ? { createdAt: meta.created_at ?? meta.createdAt }
+            : {}),
+          ...(typeof meta.notes === "string" ? { notes: meta.notes } : {}),
+        });
+      }
+    }
+  }
+
+  return { generatedAt: new Date().toISOString(), variants };
+}
+
 function createAssetMiddleware(assetsRoot: string) {
+  const sseClients = new Set<ServerResponse>();
+  let watcherStarted = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const broadcastChange = (reason: string): void => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      const payload = `event: catalog-changed\ndata: ${JSON.stringify({ reason, timestamp: Date.now() })}\n\n`;
+      for (const client of sseClients) {
+        if (!client.writableEnded) {
+          client.write(payload);
+        }
+      }
+    }, 250);
+  };
+
+  const ensureWatcher = (): void => {
+    if (watcherStarted || !fs.existsSync(assetsRoot)) return;
+    watcherStarted = true;
+    try {
+      fs.watch(assetsRoot, { recursive: true }, (_eventType, filename) => {
+        if (!filename) {
+          broadcastChange("assets-changed");
+          return;
+        }
+        const normalized = filename.replace(/\\/g, "/");
+        if (
+          normalized === "catalog.json" ||
+          normalized.startsWith("variants/") ||
+          normalized.endsWith("/meta.json")
+        ) {
+          broadcastChange(normalized);
+        }
+      });
+    } catch {
+      // Recursive fs.watch may not be supported on all filesystems; polling fallback handles it.
+    }
+  };
+
   return (req: IncomingMessage, res: ServerResponse, next: () => void): void => {
     const rawUrl = req.url ?? "";
     const qIndex = rawUrl.indexOf("?");
@@ -65,6 +238,30 @@ function createAssetMiddleware(assetsRoot: string) {
     }
 
     const encodedRel = pathname.slice(ASSETS_ROUTE_PREFIX.length);
+    if (encodedRel === "__watch") {
+      ensureWatcher();
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+      sseClients.add(res);
+      req.on("close", () => {
+        sseClients.delete(res);
+      });
+      return;
+    }
+
+    if (encodedRel === "variants-index.json") {
+      const payload = JSON.stringify(scanVariantsIndex(assetsRoot), null, 2);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Content-Length", String(Buffer.byteLength(payload)));
+      res.statusCode = 200;
+      res.end(req.method === "HEAD" ? undefined : payload);
+      return;
+    }
     let decodedRel: string;
     try {
       decodedRel = decodeURIComponent(encodedRel);

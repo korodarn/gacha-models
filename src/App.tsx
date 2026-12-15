@@ -8,7 +8,17 @@ import {
   useState,
 } from "react";
 
-import type { AssetCatalog, AuxTextureSlot, CharacterCatalogEntry } from "./types/catalog";
+import type {
+  AssetCatalog,
+  AuxTextureSlot,
+  CharacterCatalogEntry,
+  VariantCatalogEntry,
+  VariantsIndex,
+} from "./types/catalog";
+import {
+  buildBaseCharacterGroups,
+  filterCharacterGroups,
+} from "./viewer/catalogFilter";
 import { FloatingHudWindow } from "./components/FloatingHudWindow";
 import {
   type McpBridgeStatus,
@@ -118,6 +128,10 @@ export function App() {
   const loadSeqRef = useRef(0);
 
   const [catalog, setCatalog] = useState<CharacterCatalogEntry[]>([]);
+  const [variantsIndex, setVariantsIndex] = useState<VariantCatalogEntry[]>([]);
+  const [catalogFilter, setCatalogFilter] = useState("");
+  const [cardVariantByCharId, setCardVariantByCharId] = useState<Record<string, string>>({});
+  const [hotReloadNotice, setHotReloadNotice] = useState<string | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeVariantId, setActiveVariantId] = useState<string | null>(null);
@@ -269,38 +283,105 @@ export function App() {
     []
   );
 
-  const fetchCatalog = useCallback(async () => {
-    setCatalogLoading(true);
+  const fetchCatalog = useCallback(async (silent = false) => {
+    if (!silent) {
+      setCatalogLoading(true);
+    }
     try {
-      const res = await fetch(`${ASSETS_BASE_URL}/catalog.json`, {
-        cache: "no-store",
-      });
-      if (res.status === 404) {
+      const [catRes, varRes] = await Promise.all([
+        fetch(`${ASSETS_BASE_URL}/catalog.json`, { cache: "no-store" }),
+        fetch(`${ASSETS_BASE_URL}/variants-index.json`, { cache: "no-store" }).catch(
+          () => null
+        ),
+      ]);
+
+      if (catRes.status === 404) {
         setCatalog([]);
         setSelectedId(null);
-        return;
+      } else if (!catRes.ok) {
+        throw new Error(`Catalog fetch failed (${catRes.status} ${catRes.statusText})`);
+      } else {
+        const data = (await catRes.json()) as AssetCatalog;
+        const entries = Array.isArray(data.characters) ? data.characters : [];
+        setCatalog(entries);
+        setSelectedId((prev) => {
+          if (prev && entries.some((entry) => entry.id === prev)) return prev;
+          return entries[0]?.id ?? null;
+        });
       }
-      if (!res.ok) {
-        throw new Error(`Catalog fetch failed (${res.status} ${res.statusText})`);
+
+      if (varRes && varRes.ok) {
+        const vData = (await varRes.json()) as VariantsIndex;
+        const nextVariants = Array.isArray(vData.variants) ? vData.variants : [];
+        setVariantsIndex((prev) => {
+          if (silent && nextVariants.length > prev.length) {
+            const added = nextVariants.find(
+              (nv) =>
+                !prev.some(
+                  (pv) =>
+                    pv.characterId === nv.characterId &&
+                    pv.variantId === nv.variantId
+                )
+            );
+            if (added) {
+              setHotReloadNotice(`New variant: ${added.name} (${added.characterId})`);
+            }
+          }
+          return nextVariants;
+        });
       }
-      const data = (await res.json()) as AssetCatalog;
-      const entries = Array.isArray(data.characters) ? data.characters : [];
-      setCatalog(entries);
-      setSelectedId((prev) => {
-        if (prev && entries.some((entry) => entry.id === prev)) return prev;
-        return entries[0]?.id ?? null;
-      });
+
       setErrorMsg(null);
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      if (!silent) {
+        setErrorMsg((err as Error).message);
+      }
     } finally {
-      setCatalogLoading(false);
+      if (!silent) {
+        setCatalogLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void fetchCatalog();
+    void fetchCatalog(false);
   }, [fetchCatalog]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let es: EventSource | null = null;
+    let sseConnected = false;
+
+    if (!IS_TAURI && typeof EventSource !== "undefined") {
+      es = new EventSource(`${ASSETS_BASE_URL}/__watch`);
+      es.addEventListener("connected", () => {
+        sseConnected = true;
+      });
+      es.addEventListener("catalog-changed", () => {
+        void fetchCatalog(true);
+      });
+      es.onerror = () => {
+        sseConnected = false;
+      };
+    }
+
+    const pollTimer = window.setInterval(() => {
+      if (sseConnected) return;
+      if (document.visibilityState !== "visible") return;
+      void fetchCatalog(true);
+    }, 5000);
+
+    return () => {
+      window.clearInterval(pollTimer);
+      es?.close();
+    };
+  }, [fetchCatalog]);
+
+  useEffect(() => {
+    if (!hotReloadNotice) return;
+    const t = window.setTimeout(() => setHotReloadNotice(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [hotReloadNotice]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -763,6 +844,16 @@ export function App() {
     return list;
   }, [activeInfo, morphFilter]);
 
+  const characterGroups = useMemo(
+    () => buildBaseCharacterGroups(catalog, variantsIndex),
+    [catalog, variantsIndex]
+  );
+
+  const filteredCharacterGroups = useMemo(
+    () => filterCharacterGroups(characterGroups, catalogFilter),
+    [characterGroups, catalogFilter]
+  );
+
   return (
     <div
       className={`viewport-shell backdrop-${backdrop}${IS_TAURI ? " tauri-overlay" : ""}`}
@@ -788,8 +879,8 @@ export function App() {
           title="Gacha Models"
           className="char-rail"
           defaultPos={{ x: 16, y: 16 }}
-          defaultSize={{ width: 276, height: 420 }}
-          minWidth={210}
+          defaultSize={{ width: 316, height: 460 }}
+          minWidth={250}
           minHeight={140}
           collapsed={!railOpen}
           onToggleCollapse={() => setRailOpen((v) => !v)}
@@ -797,14 +888,51 @@ export function App() {
             <button
               type="button"
               className="icon-btn"
-              title="Refresh catalog.json"
-              onClick={() => void fetchCatalog()}
+              title="Refresh catalog.json & variants"
+              onClick={() => void fetchCatalog(false)}
             >
               ↻
             </button>
           }
         >
           <div className="rail-body">
+            {hotReloadNotice && (
+              <div className="compare-notice" role="status">
+                <span>{hotReloadNotice}</span>
+              </div>
+            )}
+            <div className="loaded-status-bar" title={activeInfo?.entry.name ?? "No model loaded"}>
+              <span className="loaded-status-label">Loaded</span>
+              <span className="loaded-status-value">
+                {activeInfo ? activeInfo.entry.name : "None"}
+              </span>
+              {activeInfo && (activeVariantId !== null || activeInfo.entry.isSkin) && (
+                <span className="badge badge-skin">
+                  {activeInfo.entry.isSkin ? "Skin" : "Variant"}
+                </span>
+              )}
+            </div>
+            <div className="rail-filter-row">
+              <input
+                type="search"
+                className="rail-filter-input"
+                aria-label="Filter characters by game, name, element, or weapon"
+                placeholder="Filter (e.g. wuwa cha, fusion, sword)"
+                value={catalogFilter}
+                onChange={(e) => setCatalogFilter(e.target.value)}
+              />
+              {catalogFilter && (
+                <button
+                  type="button"
+                  className="icon-btn rail-filter-clear"
+                  title="Clear filter"
+                  aria-label="Clear filter"
+                  onClick={() => setCatalogFilter("")}
+                >
+                  ×
+                </button>
+              )}
+            </div>
             {catalogLoading ? (
               <div className="empty-state">Loading local catalog…</div>
             ) : catalog.length === 0 ? (
@@ -814,53 +942,135 @@ export function App() {
                 <button
                   type="button"
                   className="pill-btn active"
-                  onClick={() => void fetchCatalog()}
+                  onClick={() => void fetchCatalog(false)}
                 >
                   Check Again
                 </button>
               </div>
+            ) : filteredCharacterGroups.length === 0 ? (
+              <div className="empty-state">
+                <p>No models match “{catalogFilter.trim()}”.</p>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => setCatalogFilter("")}
+                >
+                  Clear Filter
+                </button>
+              </div>
             ) : (
               <ul className="char-list">
-                {catalog.map((entry) => {
-                  const isActive = entry.id === selectedId;
+                {filteredCharacterGroups.map(({ base, variants }) => {
+                  const activeSkinOrVariant = variants.find(
+                    (v) =>
+                      (selectedId === base.id && v.variantId === activeVariantId) ||
+                      (v.kind === "skin" && v.entry.id === selectedId)
+                  );
+                  const isActive =
+                    base.id === selectedId || Boolean(activeSkinOrVariant);
+                  const selectedKey =
+                    activeSkinOrVariant?.key ?? cardVariantByCharId[base.id] ?? "";
+                  const selectedOption =
+                    variants.find((v) => v.key === selectedKey) ?? null;
+
                   return (
-                    <li key={entry.id}>
+                    <li key={base.id} className={`char-card-row ${isActive ? "active" : ""}`}>
                       <button
                         type="button"
                         className={`char-card ${isActive ? "active" : ""}`}
                         onClick={() => {
                           hasAutoLoadedRef.current = true;
-                          void loadCharacterEntry(entry, null).catch(() => {});
+                          if (selectedOption) {
+                            void loadCharacterEntry(
+                              selectedOption.entry,
+                              selectedOption.kind === "variant"
+                                ? selectedOption.variantId
+                                : null,
+                              {
+                                selectId:
+                                  selectedOption.kind === "skin"
+                                    ? selectedOption.entry.id
+                                    : base.id,
+                              }
+                            ).catch(() => {});
+                          } else {
+                            void loadCharacterEntry(base, null, {
+                              selectId: base.id,
+                            }).catch(() => {});
+                          }
                         }}
                       >
                         <div className="char-thumb">
-                          {entry.portraitPath ? (
+                          {base.portraitPath ? (
                             <img
-                              src={encodeStorePath(entry.portraitPath)}
-                              alt={entry.name}
+                              src={encodeStorePath(base.portraitPath)}
+                              alt={base.name}
                               loading="lazy"
                             />
                           ) : (
-                            <span>{entry.name.slice(0, 2).toUpperCase()}</span>
+                            <span>{base.name.slice(0, 2).toUpperCase()}</span>
                           )}
                         </div>
                         <div className="char-meta">
                           <div className="char-name-row">
-                            <span className="char-name">{entry.name}</span>
-                            {entry.isSkin && <span className="badge badge-skin">Skin</span>}
+                            <span className="char-name">{base.name}</span>
                           </div>
                           <div className="char-pills">
-                            <span className="badge">{entry.element}</span>
-                            <span className="badge">{entry.weaponType}</span>
-                            <span className="badge">.{entry.format}</span>
-                            {entry.auxTextures.length > 0 && (
+                            <span className="badge">{base.game}</span>
+                            <span className="badge">{base.element}</span>
+                            <span className="badge">{base.weaponType}</span>
+                            <span className="badge">.{base.format}</span>
+                            {base.auxTextures.length > 0 && (
                               <span className="badge badge-aux">
-                                {entry.auxTextures.length} aux
+                                {base.auxTextures.length} aux
                               </span>
                             )}
                           </div>
                         </div>
                       </button>
+                      {variants.length > 0 && (
+                        <select
+                          className="card-variant-select"
+                          aria-label={`Select skin or variant for ${base.name}`}
+                          value={selectedKey}
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            const nextKey = e.target.value;
+                            setCardVariantByCharId((prev) => ({
+                              ...prev,
+                              [base.id]: nextKey,
+                            }));
+                            hasAutoLoadedRef.current = true;
+                            const nextOpt = variants.find((v) => v.key === nextKey);
+                            if (!nextOpt) {
+                              void loadCharacterEntry(base, null, {
+                                selectId: base.id,
+                              }).catch(() => {});
+                            } else {
+                              void loadCharacterEntry(
+                                nextOpt.entry,
+                                nextOpt.kind === "variant"
+                                  ? nextOpt.variantId
+                                  : null,
+                                {
+                                  selectId:
+                                    nextOpt.kind === "skin"
+                                      ? nextOpt.entry.id
+                                      : base.id,
+                                }
+                              ).catch(() => {});
+                            }
+                          }}
+                        >
+                          <option value="">Original</option>
+                          {variants.map((v) => (
+                            <option key={v.key} value={v.key}>
+                              {v.label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </li>
                   );
                 })}
@@ -1096,12 +1306,12 @@ export function App() {
           title={activeInfo.entry.name}
           className="inspector-card"
           defaultPos={{
-            x: typeof window !== "undefined" ? Math.max(16, window.innerWidth - 344) : 920,
-            y: typeof window !== "undefined" ? Math.max(110, window.innerHeight - 540) : 220,
+            x: typeof window !== "undefined" ? Math.max(16, window.innerWidth - 416) : 860,
+            y: typeof window !== "undefined" ? Math.max(108, window.innerHeight - 656) : 120,
           }}
-          defaultSize={{ width: 328, height: 520 }}
-          minWidth={260}
-          minHeight={180}
+          defaultSize={{ width: 400, height: 640 }}
+          minWidth={320}
+          minHeight={220}
           collapsed={inspectorCollapsed}
           onToggleCollapse={() => setInspectorCollapsed((v) => !v)}
         >

@@ -104,7 +104,7 @@ export interface BridgeCatalogEntry {
   weaponType: string;
   gender: string;
   rarity: number;
-  format: "pmx" | "bpmx" | "glb";
+  format: "pmx" | "bpmx" | "glb" | "gltf";
   modelPath: string;
   portraitPath?: string;
   auxTextures: BridgeAuxTextureEntry[];
@@ -123,7 +123,7 @@ export interface CharacterVariantInfo {
   name: string;
   status: string;
   modelPath: string;
-  format: "pmx" | "bpmx" | "glb";
+  format: "pmx" | "bpmx" | "glb" | "gltf";
   parentId?: string;
   requestId?: string;
   createdAt?: string;
