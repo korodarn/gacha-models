@@ -1,4 +1,5 @@
 import "@babylonjs/loaders/glTF";
+import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
 import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import type { Bone } from "@babylonjs/core/Bones/bone";
@@ -11,6 +12,8 @@ import type { MorphTarget } from "@babylonjs/core/Morph/morphTarget";
 import type { Scene } from "@babylonjs/core/scene";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
+import { EndfieldFaceRig, type WarfarinFaceRigData } from "./endfieldFaceRig";
+import { GltfSpringPhysics } from "./gltfSpringPhysics";
 import type {
   CharacterAdapter,
   CharacterBounds,
@@ -75,7 +78,24 @@ function computeLocalBounds(
   return { min, max };
 }
 
-function createBoneWrapper(bone: Bone, rootNode: TransformNode): CharacterRigBone {
+interface AdditiveBoneWrapper {
+  rigBone: CharacterRigBone;
+  applyPostAnimation(hasAnimatedBase: boolean): void;
+}
+
+function isNearIdentity(q: Quaternion): boolean {
+  return (
+    Math.abs(q.x) < 1e-4 &&
+    Math.abs(q.y) < 1e-4 &&
+    Math.abs(q.z) < 1e-4 &&
+    Math.abs(Math.abs(q.w) - 1) < 1e-4
+  );
+}
+
+function createBoneWrapper(
+  bone: Bone,
+  rootNode: TransformNode
+): AdditiveBoneWrapper {
   const linkedTn = bone.getTransformNode();
   const restQuat = linkedTn
     ? (
@@ -89,40 +109,78 @@ function createBoneWrapper(bone: Bone, rootNode: TransformNode): CharacterRigBon
   }
 
   const tmpCombined = new Matrix();
+  const tmpInvRoot = new Matrix();
   const tmpRot = new Quaternion();
+  const tmpDecScale = new Vector3();
+  const tmpDecRot = new Quaternion();
+  const tmpDecPos = new Vector3();
+  const unitScale = Vector3.One();
+  const pendingAdditive = Quaternion.Identity();
+  let hasPending = false;
 
-  return {
+  const rigBone: CharacterRigBone = {
     name: bone.name,
     getWorldMatrixToRef(result: Matrix): Matrix {
+      rootNode.computeWorldMatrix(true);
       if (linkedTn) {
         linkedTn.computeWorldMatrix(true);
-        result.copyFrom(linkedTn.getWorldMatrix());
-        return result;
+        rootNode.getWorldMatrix().invertToRef(tmpInvRoot);
+        linkedTn.getWorldMatrix().multiplyToRef(tmpInvRoot, tmpCombined);
+      } else {
+        bone.computeAbsoluteMatrices();
+        tmpCombined.copyFrom(bone.getAbsoluteMatrix());
       }
-      bone.computeAbsoluteMatrices();
-      rootNode.computeWorldMatrix(true);
-      bone.getAbsoluteMatrix().multiplyToRef(rootNode.getWorldMatrix(), tmpCombined);
-      result.copyFrom(tmpCombined);
+      // Strip gltfRoot scaling (~10x) so HitboxManager's localOffset isn't over-scaled.
+      tmpCombined.decompose(tmpDecScale, tmpDecRot, tmpDecPos);
+      Matrix.ComposeToRef(unitScale, tmpDecRot, tmpDecPos, result);
       return result;
     },
     linkedBone: {
       setRotationQuaternion(quat: Quaternion, _space?: Space): void {
-        restQuat.multiplyToRef(quat, tmpRot);
-        if (linkedTn) {
-          if (!linkedTn.rotationQuaternion) {
-            linkedTn.rotationQuaternion = tmpRot.clone();
-          } else {
-            linkedTn.rotationQuaternion.copyFrom(tmpRot);
-          }
-        } else {
-          bone.setRotationQuaternion(tmpRot);
-        }
+        pendingAdditive.copyFrom(quat);
+        hasPending = !isNearIdentity(quat);
       },
+    },
+  };
+
+  return {
+    rigBone,
+    applyPostAnimation(hasAnimatedBase: boolean): void {
+      if (!hasPending) {
+        if (!hasAnimatedBase) {
+          if (linkedTn) {
+            if (!linkedTn.rotationQuaternion) {
+              linkedTn.rotationQuaternion = restQuat.clone();
+            } else {
+              linkedTn.rotationQuaternion.copyFrom(restQuat);
+            }
+          } else {
+            bone.setRotationQuaternion(restQuat);
+          }
+        }
+        return;
+      }
+      if (linkedTn) {
+        if (!linkedTn.rotationQuaternion) {
+          linkedTn.rotationQuaternion = restQuat.clone();
+        }
+        if (hasAnimatedBase) {
+          linkedTn.rotationQuaternion.multiplyInPlace(pendingAdditive);
+        } else {
+          restQuat.multiplyToRef(pendingAdditive, linkedTn.rotationQuaternion);
+        }
+      } else {
+        restQuat.multiplyToRef(pendingAdditive, tmpRot);
+        bone.setRotationQuaternion(tmpRot);
+      }
     },
   };
 }
 
-function createTransformNodeBoneWrapper(node: TransformNode): CharacterRigBone {
+function createTransformNodeBoneWrapper(
+  node: TransformNode,
+  rootNode: TransformNode
+): AdditiveBoneWrapper {
   const restQuat =
     node.rotationQuaternion?.clone() ??
     Quaternion.FromEulerVector(node.rotation);
@@ -131,24 +189,51 @@ function createTransformNodeBoneWrapper(node: TransformNode): CharacterRigBone {
     node.rotationQuaternion = restQuat.clone();
   }
 
-  const tmpRot = new Quaternion();
+  const tmpInvRoot = new Matrix();
+  const tmpCombined = new Matrix();
+  const tmpDecScale = new Vector3();
+  const tmpDecRot = new Quaternion();
+  const tmpDecPos = new Vector3();
+  const unitScale = Vector3.One();
+  const pendingAdditive = Quaternion.Identity();
+  let hasPending = false;
 
-  return {
+  const rigBone: CharacterRigBone = {
     name: node.name,
     getWorldMatrixToRef(result: Matrix): Matrix {
+      rootNode.computeWorldMatrix(true);
       node.computeWorldMatrix(true);
-      result.copyFrom(node.getWorldMatrix());
+      rootNode.getWorldMatrix().invertToRef(tmpInvRoot);
+      node.getWorldMatrix().multiplyToRef(tmpInvRoot, tmpCombined);
+      tmpCombined.decompose(tmpDecScale, tmpDecRot, tmpDecPos);
+      Matrix.ComposeToRef(unitScale, tmpDecRot, tmpDecPos, result);
       return result;
     },
     linkedBone: {
       setRotationQuaternion(quat: Quaternion, _space?: Space): void {
-        restQuat.multiplyToRef(quat, tmpRot);
-        if (!node.rotationQuaternion) {
-          node.rotationQuaternion = tmpRot.clone();
-        } else {
-          node.rotationQuaternion.copyFrom(tmpRot);
-        }
+        pendingAdditive.copyFrom(quat);
+        hasPending = !isNearIdentity(quat);
       },
+    },
+  };
+
+  return {
+    rigBone,
+    applyPostAnimation(hasAnimatedBase: boolean): void {
+      if (!node.rotationQuaternion) {
+        node.rotationQuaternion = restQuat.clone();
+      }
+      if (!hasPending) {
+        if (!hasAnimatedBase) {
+          node.rotationQuaternion.copyFrom(restQuat);
+        }
+        return;
+      }
+      if (hasAnimatedBase) {
+        node.rotationQuaternion.multiplyInPlace(pendingAdditive);
+      } else {
+        restQuat.multiplyToRef(pendingAdditive, node.rotationQuaternion);
+      }
     },
   };
 }
@@ -160,6 +245,8 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   public readonly stats: ModelStats;
 
   private readonly _container: AssetContainer;
+  private readonly _extraDisposables: Array<{ dispose(): void }>;
+  private readonly _springPhysics: GltfSpringPhysics;
   private readonly _materials: Material[];
   private readonly _rigModel: CharacterRigModel;
   private readonly _boneNames: string[];
@@ -172,6 +259,8 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     entry: CharacterCatalogEntry,
     rootNode: TransformNode,
     container: AssetContainer,
+    extraDisposables: Array<{ dispose(): void }>,
+    springPhysics: GltfSpringPhysics,
     meshes: AbstractMesh[],
     materials: Material[],
     rigModel: CharacterRigModel,
@@ -183,6 +272,8 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     this.entry = entry;
     this.rootNode = rootNode;
     this._container = container;
+    this._extraDisposables = extraDisposables;
+    this._springPhysics = springPhysics;
     this.meshes = meshes;
     this._materials = materials;
     this._rigModel = rigModel;
@@ -246,6 +337,10 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     // No-op for glTF PBR materials.
   }
 
+  public setPhysicsEnabled(enabled: boolean): void {
+    this._springPhysics.setEnabled(enabled);
+  }
+
   public renderEyeThroughHairPass(_renderPassId: number): void {
     // No-op for glTF PBR materials.
   }
@@ -253,6 +348,9 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   public dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
+    for (const item of this._extraDisposables) {
+      item.dispose();
+    }
     this._container.dispose();
     if (!this.rootNode.isDisposed()) {
       this.rootNode.dispose(false, false);
@@ -324,6 +422,8 @@ export class GltfCharacterAdapter implements CharacterAdapter {
       rootNode = new TransformNode(`character_${entry.slug}`, scene);
       const gltfRoot = new TransformNode(`gltf_root_${entry.slug}`, scene);
       gltfRoot.parent = rootNode;
+      // glTF characters face +Z whereas the viewer camera & MMD convention face -Z.
+      gltfRoot.rotation.y = Math.PI;
 
       for (const topNode of container.rootNodes) {
         topNode.parent = gltfRoot;
@@ -362,22 +462,23 @@ export class GltfCharacterAdapter implements CharacterAdapter {
       const localBounds = computeLocalBounds(meshes, rootNode);
 
       // Build unified bone wrappers from Skeleton(s) or TransformNodes.
-      const runtimeBones: CharacterRigBone[] = [];
+      const boneWrappers: AdditiveBoneWrapper[] = [];
       const seenBoneNames = new Set<string>();
       for (const skeleton of container.skeletons) {
         for (const bone of skeleton.bones) {
           if (seenBoneNames.has(bone.name)) continue;
           seenBoneNames.add(bone.name);
-          runtimeBones.push(createBoneWrapper(bone, rootNode));
+          boneWrappers.push(createBoneWrapper(bone, rootNode));
         }
       }
-      if (runtimeBones.length === 0) {
+      if (boneWrappers.length === 0) {
         for (const tn of container.transformNodes) {
           if (seenBoneNames.has(tn.name)) continue;
           seenBoneNames.add(tn.name);
-          runtimeBones.push(createTransformNodeBoneWrapper(tn));
+          boneWrappers.push(createTransformNodeBoneWrapper(tn, rootNode));
         }
       }
+      const runtimeBones: CharacterRigBone[] = boneWrappers.map((w) => w.rigBone);
 
       // Build unified morph target controller across all MorphTargetManagers.
       const morphTargetsByName = new Map<string, MorphTarget[]>();
@@ -398,16 +499,117 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         }
       }
 
+      const extraDisposables: Array<{ dispose(): void }> = [];
+
+      // Load optional Warfarin/Endfield bone-driven facial rig (face.json).
+      let faceRig: EndfieldFaceRig | null = null;
+      if (entry.faceRigPath) {
+        try {
+          const faceUrl = `${base}/${encodeAssetPath(entry.faceRigPath)}`;
+          const faceRes = await fetch(faceUrl);
+          if (faceRes.ok && !scene.isDisposed) {
+            const faceData = (await faceRes.json()) as WarfarinFaceRigData;
+            faceRig = new EndfieldFaceRig(faceData, container.transformNodes);
+            for (const vm of faceRig.getMorphNames()) {
+              if (!morphTargetsByName.has(vm)) {
+                morphNames.push(vm);
+              }
+            }
+          }
+        } catch {
+          // Optional facial rig failed to load; continue without facial morphs.
+        }
+      }
+
+      // Load and retarget optional looping idle clip (clips/idle.glb),
+      // excluding facial rig bones so EndfieldFaceRig owns eyes/lips/jaw cleanly.
+      const faceBoneSet = new Set(faceRig?.getBoneNames() ?? []);
+      let hasIdleClip = false;
+      if (entry.idleClipPath && !scene.isDisposed) {
+        try {
+          const encodedClipPath = encodeAssetPath(entry.idleClipPath);
+          const clipSlash = encodedClipPath.lastIndexOf("/");
+          const clipRootUrl =
+            clipSlash >= 0
+              ? `${base}/${encodedClipPath.slice(0, clipSlash + 1)}`
+              : `${base}/`;
+          const clipFileName =
+            clipSlash >= 0 ? encodedClipPath.slice(clipSlash + 1) : encodedClipPath;
+
+          const clipContainer = await LoadAssetContainerAsync(clipFileName, scene, {
+            rootUrl: clipRootUrl,
+          });
+          if (scene.isDisposed) {
+            clipContainer.dispose();
+          } else {
+            extraDisposables.push(clipContainer);
+            const srcGroup: AnimationGroup | undefined = clipContainer.animationGroups[0];
+            if (srcGroup) {
+              const nodeByName = new Map<string, TransformNode>();
+              for (const tn of container.transformNodes) {
+                if (tn.name && !nodeByName.has(tn.name)) {
+                  nodeByName.set(tn.name, tn);
+                }
+              }
+              const retargeted = srcGroup.clone(
+                `idle_${entry.slug}`,
+                (oldTarget) => {
+                  const name = (oldTarget as { name?: string } | null)?.name;
+                  if (!name || faceBoneSet.has(name)) return null;
+                  return nodeByName.get(name) ?? null;
+                },
+                true
+              );
+              srcGroup.stop();
+              extraDisposables.push(retargeted);
+              retargeted.start(true, 1.0);
+              hasIdleClip = true;
+            }
+          }
+        } catch {
+          // Optional idle clip failed to load; procedural idle remains active.
+        }
+      }
+
+      // Secondary spring physics for hair, coat, skirt, ribbon, and sleeve joints.
+      const springPhysics = new GltfSpringPhysics(
+        rootNode,
+        container.transformNodes,
+        faceBoneSet
+      );
+
+      // Apply additive reactions/look-at, facial rig, and spring physics AFTER Babylon's
+      // AnimationGroup pass so idle.glb never clobbers reactions, lip-sync, or physics.
+      let lastPostAnimMs = performance.now();
+      const afterAnimObserver = scene.onAfterAnimationsObservable.add(() => {
+        const now = performance.now();
+        const dtSec = Math.min(0.05, Math.max(0.001, (now - lastPostAnimMs) / 1000));
+        lastPostAnimMs = now;
+
+        for (const wrapper of boneWrappers) {
+          wrapper.applyPostAnimation(hasIdleClip);
+        }
+        faceRig?.reapplyPose();
+        springPhysics.stepAndApply(dtSec, hasIdleClip);
+      });
+      extraDisposables.push({
+        dispose: () => {
+          scene.onAfterAnimationsObservable.remove(afterAnimObserver);
+        },
+      });
+
       const rigModel: CharacterRigModel = {
         runtimeBones,
         morph: {
           setMorphWeight(morphName: string, weight: number): void {
             const targets = morphTargetsByName.get(morphName);
-            if (!targets) return;
-            const clamped = Math.max(0, Math.min(1, weight));
-            for (const t of targets) {
-              t.influence = clamped;
+            if (targets) {
+              const clamped = Math.max(0, Math.min(1, weight));
+              for (const t of targets) {
+                t.influence = clamped;
+              }
             }
+            faceRig?.setMorphWeight(morphName, weight);
           },
           resetMorphWeights(): void {
             for (const targets of morphTargetsByName.values()) {
@@ -415,6 +617,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
                 t.influence = 0;
               }
             }
+            faceRig?.resetMorphWeights();
           },
         },
       };
@@ -438,6 +641,8 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         entry,
         rootNode,
         container,
+        extraDisposables,
+        springPhysics,
         meshes,
         materials,
         rigModel,

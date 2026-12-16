@@ -123,6 +123,7 @@ export interface LoadedCharacterHandle {
   setShaderMode(mode: ShaderMode): void;
   setOutlineWidthScale(scale: number): void;
   setEyeThroughHairAlpha(alpha: number): void;
+  setPhysicsEnabled?(enabled: boolean): void;
   renderEyeThroughHairPass(renderPassId: number): void;
   dispose(): void;
 }

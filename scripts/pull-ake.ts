@@ -14,12 +14,21 @@ interface WarfarinCatalogEntry {
   name?: string;
   model?: string | { glb?: string };
   file?: string;
+  face?: string;
+  clips?: string;
   element?: string;
   weapon?: string;
   weaponType?: string;
   rarity?: number;
   gender?: string;
   [key: string]: unknown;
+}
+
+interface WarfarinClipMeta {
+  file?: string;
+  name?: string;
+  loop?: boolean;
+  duration?: number;
 }
 
 interface WarfarinCatalog {
@@ -31,6 +40,8 @@ export interface AkeCharacterCandidate {
   slug: string;
   name: string;
   modelFile: string;
+  faceFile?: string;
+  clipsFile?: string;
   element: string;
   weaponType: string;
   gender: string;
@@ -118,6 +129,8 @@ export function extractAkeCandidates(catalog: WarfarinCatalog): AkeCharacterCand
       slug,
       name: rawName || key,
       modelFile,
+      ...(typeof entry.face === "string" && entry.face ? { faceFile: entry.face } : {}),
+      ...(typeof entry.clips === "string" && entry.clips ? { clipsFile: entry.clips } : {}),
       element: String(entry.element ?? "Unknown"),
       weaponType: String(entry.weaponType ?? entry.weapon ?? "Unknown"),
       gender: String(entry.gender ?? "Unknown"),
@@ -220,6 +233,55 @@ async function pullAkeCandidate(
     portraitPath = path.posix.join("originals", "ake", candidate.slug, "portrait.png");
   }
 
+  let faceRigPath: string | undefined;
+  if (candidate.faceFile) {
+    const faceDest = path.join(charRoot, "face.json");
+    if (force || !fs.existsSync(faceDest)) {
+      try {
+        const faceBuf = await fetchBuffer(
+          `${STUDIO_ASSETS_BASE}/${version}/data/${candidate.faceFile}`
+        );
+        await fsp.writeFile(faceDest, faceBuf);
+      } catch (err) {
+        console.warn(`  [warn] Could not download face.json: ${(err as Error).message}`);
+      }
+    }
+    if (fs.existsSync(faceDest)) {
+      faceRigPath = path.posix.join("originals", "ake", candidate.slug, "face.json");
+    }
+  }
+
+  let idleClipPath: string | undefined;
+  if (candidate.clipsFile) {
+    const clipsDir = path.join(charRoot, "clips");
+    const idleDest = path.join(clipsDir, "idle.glb");
+    if (force || !fs.existsSync(idleDest)) {
+      try {
+        const clipsBuf = await fetchBuffer(
+          `${STUDIO_ASSETS_BASE}/${version}/data/${candidate.clipsFile}`
+        );
+        const clipsList = JSON.parse(clipsBuf.toString("utf8")) as WarfarinClipMeta[];
+        const pick =
+          clipsList.find((c) => /uiteam_idle_01/i.test(c.name ?? "") && c.file) ??
+          clipsList.find((c) => /dialog_state_idle_loop/i.test(c.name ?? "") && c.file) ??
+          clipsList.find((c) => /_idle_loop/i.test(c.name ?? "") && c.loop && c.file) ??
+          clipsList.find((c) => /idle/i.test(c.name ?? "") && c.loop && c.file);
+        if (pick?.file) {
+          await fsp.mkdir(clipsDir, { recursive: true });
+          const clipBuf = await fetchBuffer(
+            `${STUDIO_ASSETS_BASE}/${version}/clips/${pick.file}`
+          );
+          await fsp.writeFile(idleDest, clipBuf);
+        }
+      } catch (err) {
+        console.warn(`  [warn] Could not download idle clip: ${(err as Error).message}`);
+      }
+    }
+    if (fs.existsSync(idleDest)) {
+      idleClipPath = path.posix.join("originals", "ake", candidate.slug, "clips", "idle.glb");
+    }
+  }
+
   const meta: CharacterCatalogEntry = {
     id: `ake:${candidate.slug}`,
     upstreamId: 0,
@@ -234,6 +296,8 @@ async function pullAkeCandidate(
     format: "glb",
     modelPath: path.posix.join("originals", "ake", candidate.slug, "model", glbFilename),
     ...(portraitPath ? { portraitPath } : {}),
+    ...(faceRigPath ? { faceRigPath } : {}),
+    ...(idleClipPath ? { idleClipPath } : {}),
     auxTextures: [],
     source: {
       repo: "studio.warfarin.wiki",

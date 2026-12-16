@@ -1,0 +1,177 @@
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+
+const SECONDARY_BONE_RE =
+  /hair|skirt|cloth|coat|strap|ribbon|braid|ear|tail|cape|sleeve|bow|scarf|tie|bell|pendant|yifu|piaodai|pifeng/i;
+const EXCLUDE_BONE_RE =
+  /^(?:bip001_|face|eye|lip|brow|nose|tooth|jaw|tongue|head|neck|spine|pelvis|root|s_actor_)/i;
+
+interface SpringBoneItem {
+  node: TransformNode;
+  chainGain: number;
+  phase: number;
+  restQuat: Quaternion;
+}
+
+function estimateChainGain(name: string): number {
+  const match = name.match(/(?:_|-)0?(\d+)(?:_|$)/);
+  if (!match) return 1.0;
+  const idx = parseInt(match[1], 10);
+  if (!Number.isFinite(idx) || idx <= 1) return 0.75;
+  return Math.min(1.65, 0.75 + (idx - 1) * 0.22);
+}
+
+/**
+ * Lightweight spring-pendulum secondary motion solver for glTF hair, coat,
+ * skirt, ribbon, and sleeve bones driven by root translation and rotation inertia.
+ */
+export class GltfSpringPhysics {
+  private readonly _rootNode: TransformNode;
+  private readonly _bones: SpringBoneItem[] = [];
+  private _enabled = false;
+  private _initialized = false;
+
+  private readonly _prevPos = new Vector3();
+  private _prevYaw = 0;
+  private readonly _tmpPos = new Vector3();
+  private readonly _tmpRot = new Quaternion();
+  private readonly _tmpScale = new Vector3();
+  private readonly _tmpDeltaWorld = new Vector3();
+  private readonly _tmpDeltaLocal = new Vector3();
+  private readonly _tmpInvRoot = new Matrix();
+  private readonly _tmpSwayQuat = new Quaternion();
+
+  // Spring state (pitch/roll sway angles in radians + angular velocities)
+  private _swayX = 0;
+  private _swayZ = 0;
+  private _velX = 0;
+  private _velZ = 0;
+
+  public constructor(
+    rootNode: TransformNode,
+    candidateNodes: readonly TransformNode[],
+    excludedNames?: ReadonlySet<string>
+  ) {
+    this._rootNode = rootNode;
+    const seen = new Set<string>();
+    let idx = 0;
+
+    for (const node of candidateNodes) {
+      if (!node.name || seen.has(node.name)) continue;
+      if (excludedNames?.has(node.name)) continue;
+      if (EXCLUDE_BONE_RE.test(node.name)) continue;
+      if (!SECONDARY_BONE_RE.test(node.name)) continue;
+      seen.add(node.name);
+      const rq =
+        node.rotationQuaternion?.clone() ??
+        Quaternion.FromEulerVector(node.rotation);
+      if (!node.rotationQuaternion) {
+        node.rotationQuaternion = rq.clone();
+      }
+      this._bones.push({
+        node,
+        chainGain: estimateChainGain(node.name),
+        phase: (idx++ % 7) * 0.14,
+        restQuat: rq,
+      });
+    }
+  }
+
+  public get boneCount(): number {
+    return this._bones.length;
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this._enabled = enabled;
+    if (!enabled) {
+      this._swayX = 0;
+      this._swayZ = 0;
+      this._velX = 0;
+      this._velZ = 0;
+      this._initialized = false;
+    }
+  }
+
+  /**
+   * Steps spring integration and applies additive inertia sway onto each
+   * secondary bone's current (post-animation) rotationQuaternion.
+   */
+  public stepAndApply(dtSec: number, hasAnimatedBase: boolean): void {
+    if (!this._enabled || this._bones.length === 0) return;
+
+    const dt = Math.min(Math.max(dtSec, 0.001), 0.05);
+    this._rootNode.computeWorldMatrix(true);
+    const rootWorld = this._rootNode.getWorldMatrix();
+    rootWorld.decompose(this._tmpScale, this._tmpRot, this._tmpPos);
+    const yaw = this._tmpRot.toEulerAngles().y;
+
+    if (!this._initialized) {
+      this._prevPos.copyFrom(this._tmpPos);
+      this._prevYaw = yaw;
+      this._initialized = true;
+      return;
+    }
+
+    // Linear translation velocity in root-local space
+    this._tmpPos.subtractToRef(this._prevPos, this._tmpDeltaWorld);
+    this._prevPos.copyFrom(this._tmpPos);
+
+    rootWorld.invertToRef(this._tmpInvRoot);
+    Vector3.TransformNormalToRef(
+      this._tmpDeltaWorld,
+      this._tmpInvRoot,
+      this._tmpDeltaLocal
+    );
+
+    // Angular yaw velocity
+    let dYaw = yaw - this._prevYaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    this._prevYaw = yaw;
+
+    const vx = this._tmpDeltaLocal.x / dt;
+    const vy = this._tmpDeltaLocal.y / dt;
+    const vz = this._tmpDeltaLocal.z / dt;
+    const wYaw = dYaw / dt;
+
+    // Convert motion inertia into target spring impulses (clamped for stability)
+    const impulseZ = Math.max(-18, Math.min(18, -vx * 0.42 - wYaw * 2.2));
+    const impulseX = Math.max(-18, Math.min(18, vz * 0.42 - vy * 0.35));
+
+    const stiffness = 68;
+    const damping = 8.5;
+
+    const accX = impulseX - stiffness * this._swayX - damping * this._velX;
+    const accZ = impulseZ - stiffness * this._swayZ - damping * this._velZ;
+
+    this._velX += accX * dt;
+    this._velZ += accZ * dt;
+    this._swayX = Math.max(-0.42, Math.min(0.42, this._swayX + this._velX * dt));
+    this._swayZ = Math.max(-0.42, Math.min(0.42, this._swayZ + this._velZ * dt));
+
+    if (Math.abs(this._swayX) < 1e-4 && Math.abs(this._swayZ) < 1e-4) {
+      return;
+    }
+
+    for (const item of this._bones) {
+      const gain = item.chainGain;
+      const sx = this._swayX * gain;
+      const sz = this._swayZ * gain;
+      Quaternion.RotationYawPitchRollToRef(
+        sz * 0.35,
+        sx,
+        sz,
+        this._tmpSwayQuat
+      );
+
+      if (!item.node.rotationQuaternion) {
+        item.node.rotationQuaternion = item.restQuat.clone();
+      }
+      if (!hasAnimatedBase) {
+        item.restQuat.multiplyToRef(this._tmpSwayQuat, item.node.rotationQuaternion);
+      } else {
+        item.node.rotationQuaternion.multiplyInPlace(this._tmpSwayQuat);
+      }
+    }
+  }
+}

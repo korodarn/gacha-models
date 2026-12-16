@@ -31,6 +31,10 @@ export interface CharacterCatalogEntry {
   modelPath: string;
   /** Path relative to GACHA_ASSETS_ROOT (e.g. "originals/wuwa/yangyang/portrait.png"). */
   portraitPath?: string;
+  /** Optional Warfarin/Endfield bone-driven face rig JSON relative to GACHA_ASSETS_ROOT. */
+  faceRigPath?: string;
+  /** Optional default looping idle clip (.glb) relative to GACHA_ASSETS_ROOT. */
+  idleClipPath?: string;
   auxTextures: AuxTextureEntry[];
   exception?: boolean;
   source: {

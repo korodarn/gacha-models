@@ -1040,6 +1040,7 @@ export class ViewerEngine {
 
     this._physicsEnabled = enabled;
     this._mmdRuntime = this._createMmdRuntime(enabled);
+    this._activeCharacter?.setPhysicsEnabled?.(enabled);
     this._attachActiveMmdModel();
 
     if (this._loadedAnimation && this._mmdModel) {
@@ -1461,6 +1462,7 @@ export class ViewerEngine {
     nextHandle.setShaderMode(this._shaderSettings.mode);
     nextHandle.setOutlineWidthScale(this._shaderSettings.outlineWidth);
     nextHandle.setEyeThroughHairAlpha(this._shaderSettings.eyeThroughHairAlpha);
+    nextHandle.setPhysicsEnabled?.(this._physicsEnabled);
 
     this._attachActiveMmdModel();
 
