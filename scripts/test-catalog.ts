@@ -15,6 +15,14 @@ import {
   resolveCharacterAndVariant,
 } from "../packages/mcp-server/dist/assetsCatalog.js";
 import {
+  extractAkeCandidates,
+  parseGlbExternalTextureBuffers,
+} from "./pull-ake.ts";
+import {
+  importMongilModel,
+  scanManifestCharacterAssets,
+} from "./extract-mongil.ts";
+import {
   classifyAuxSlot,
   matchEntries,
   rebuildCatalog,
@@ -267,4 +275,86 @@ test("buildBaseCharacterGroups and filterCharacterGroups support multi-word tag 
     filterCharacterGroups(groups, "mongil stardive").map((g) => g.base.id),
     ["mongil:nyanners"]
   );
+});
+
+test("extractAkeCandidates and parseGlbExternalTextureBuffers parse Warfarin payloads", () => {
+  const candidates = extractAkeCandidates({
+    models: {
+      chr_0025_ardelia: {
+        name: "Ardelia",
+        model: { glb: "0123456789abcdef.bin" },
+        element: "Nature",
+        weaponType: "Arts Unit",
+        rarity: 6,
+      },
+      wpn_sword_01: {
+        name: "Ignored Weapon",
+        model: "fedcba9876543210.bin",
+      },
+    },
+  });
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].slug, "ardelia");
+
+  // Build a minimal GLB header + JSON chunk referencing ../textures/<16hex>.bin
+  const docJson = Buffer.from(
+    JSON.stringify({
+      buffers: [
+        { byteLength: 16 },
+        { uri: "../textures/0123456789abcdef", byteLength: 32 },
+      ],
+    }),
+    "utf8"
+  );
+  const paddedLen = Math.ceil(docJson.length / 4) * 4;
+  const glb = Buffer.alloc(20 + paddedLen, 0x20);
+  glb.write("glTF", 0, "ascii");
+  glb.writeUInt32LE(2, 4);
+  glb.writeUInt32LE(glb.length, 8);
+  glb.writeUInt32LE(paddedLen, 12);
+  glb.write("JSON", 16, "ascii");
+  docJson.copy(glb, 20);
+
+  assert.deepEqual(parseGlbExternalTextureBuffers(glb), ["0123456789abcdef"]);
+});
+
+test("scanManifestCharacterAssets and importMongilModel handle Mongil Stardive files", async () => {
+  const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "gacha-mongil-test-"));
+  try {
+    const manifestPath = path.join(tmpRoot, "Manifest_UFSFiles_Win64.txt");
+    await fsp.writeFile(
+      manifestPath,
+      [
+        "BigCat/Content/Characters/Hero/SK_Mina.uasset",
+        "BigCat/Content/UI/Logo.uasset",
+        "BigCat/Content/Characters/Hero/SK_Cloud.uasset",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const matches = await scanManifestCharacterAssets(manifestPath, "mina");
+    assert.deepEqual(matches, ["BigCat/Content/Characters/Hero/SK_Mina.uasset"]);
+
+    const exportDir = path.join(tmpRoot, "exported");
+    await fsp.mkdir(exportDir, { recursive: true });
+    await fsp.writeFile(path.join(exportDir, "Mina.glb"), "mock-glb");
+
+    const assetsDir = path.join(tmpRoot, "assets");
+    const entry = await importMongilModel({
+      sourcePath: exportDir,
+      name: "Mina",
+      element: "Fire",
+      weaponType: "Sword",
+      assetsRoot: assetsDir,
+    });
+    assert.equal(entry.id, "mongil:mina");
+    assert.equal(entry.format, "glb");
+    assert.equal(entry.modelPath, "originals/mongil/mina/model/Mina.glb");
+
+    const catalog = await readCatalog(assetsDir);
+    assert.equal(catalog.characters.length, 1);
+    assert.equal(catalog.characters[0].id, "mongil:mina");
+  } finally {
+    await fsp.rm(tmpRoot, { recursive: true, force: true });
+  }
 });

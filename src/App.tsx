@@ -331,7 +331,9 @@ export function App() {
         });
       }
 
-      setErrorMsg(null);
+      if (!silent) {
+        setErrorMsg(null);
+      }
     } catch (err) {
       if (!silent) {
         setErrorMsg((err as Error).message);
@@ -382,6 +384,55 @@ export function App() {
     const t = window.setTimeout(() => setHotReloadNotice(null), 5000);
     return () => window.clearTimeout(t);
   }, [hotReloadNotice]);
+
+  useEffect(() => {
+    if (!errorMsg) return;
+    void fetch(`${ASSETS_BASE_URL}/__log`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: "error",
+        message: errorMsg,
+      }),
+    }).catch(() => {});
+  }, [errorMsg]);
+
+  useEffect(() => {
+    const onWinError = (event: ErrorEvent) => {
+      void fetch(`${ASSETS_BASE_URL}/__log`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          timestamp: new Date().toISOString(),
+          level: "error",
+          message: event.message || "Uncaught window error",
+          details: event.error instanceof Error ? event.error.stack : undefined,
+        }),
+      }).catch(() => {});
+    };
+    const onUnhandled = (event: PromiseRejectionEvent) => {
+      const reason =
+        event.reason instanceof Error
+          ? event.reason.stack || event.reason.message
+          : String(event.reason);
+      void fetch(`${ASSETS_BASE_URL}/__log`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          timestamp: new Date().toISOString(),
+          level: "unhandledrejection",
+          message: reason,
+        }),
+      }).catch(() => {});
+    };
+    window.addEventListener("error", onWinError);
+    window.addEventListener("unhandledrejection", onUnhandled);
+    return () => {
+      window.removeEventListener("error", onWinError);
+      window.removeEventListener("unhandledrejection", onUnhandled);
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -2182,7 +2233,17 @@ export function App() {
           className="hud-panel error-banner"
           role="alert"
         >
-          <span>{errorMsg}</span>
+          <span style={{ userSelect: "text" }}>{errorMsg}</span>
+          <button
+            type="button"
+            className="pill-btn"
+            title="Copy error message"
+            onClick={() => {
+              void navigator.clipboard?.writeText(errorMsg).catch(() => {});
+            }}
+          >
+            Copy
+          </button>
           <button
             type="button"
             className="icon-btn"

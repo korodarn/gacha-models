@@ -238,6 +238,45 @@ function createAssetMiddleware(assetsRoot: string) {
     }
 
     const encodedRel = pathname.slice(ASSETS_ROUTE_PREFIX.length);
+    if (encodedRel === "__log" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      req.on("data", (chunk: Buffer) => {
+        totalBytes += chunk.length;
+        if (totalBytes <= 65536) {
+          chunks.push(chunk);
+        }
+      });
+      req.on("end", () => {
+        try {
+          const rawBody = Buffer.concat(chunks).toString("utf8");
+          const parsed = JSON.parse(rawBody) as {
+            timestamp?: string;
+            level?: string;
+            message?: string;
+            details?: string;
+          };
+          const logDir = path.join(__dirname, "logs");
+          fs.mkdirSync(logDir, { recursive: true });
+          const ts = parsed.timestamp || new Date().toISOString();
+          const level = (parsed.level || "error").toUpperCase();
+          const msg = (parsed.message || "").replace(/\r?\n/g, " ");
+          const details = parsed.details ? ` | ${parsed.details.replace(/\r?\n/g, " ")}` : "";
+          fs.appendFileSync(
+            path.join(logDir, "viewer-errors.log"),
+            `[${ts}] [${level}] ${msg}${details}\n`,
+            "utf8"
+          );
+          res.statusCode = 204;
+          res.end();
+        } catch {
+          res.statusCode = 400;
+          res.end("Invalid log payload");
+        }
+      });
+      return;
+    }
+
     if (encodedRel === "__watch") {
       ensureWatcher();
       res.writeHead(200, {

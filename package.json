@@ -13,6 +13,8 @@
     "typecheck": "tsc --noEmit && tsc -p packages/mcp-server/tsconfig.json --noEmit",
     "pull:wuwa": "node scripts/pull-wuwa.ts",
     "pull:nte": "node scripts/pull-nte.ts",
+    "pull:ake": "node scripts/pull-ake.ts",
+    "extract:mongil": "node scripts/extract-mongil.ts",
     "mcp:build": "tsc -p packages/mcp-server/tsconfig.json",
     "mcp:start": "node packages/mcp-server/dist/index.js",
     "mcp:test": "node scripts/test-mcp.ts",

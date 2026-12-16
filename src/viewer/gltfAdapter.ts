@@ -280,6 +280,19 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         const total = event.lengthComputable && event.total > 0 ? event.total : 0;
         onProgress(event.loaded, total);
       },
+      pluginOptions: {
+        gltf: {
+          preprocessUrlAsync: async (url: string) => {
+            try {
+              const baseHref =
+                typeof window !== "undefined" ? window.location.href : "http://127.0.0.1/";
+              return new URL(url, baseHref).href;
+            } catch {
+              return url;
+            }
+          },
+        },
+      },
     });
 
     if (scene.isDisposed) {
