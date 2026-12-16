@@ -4,12 +4,12 @@ import { Quaternion } from "@babylonjs/core/Maths/math.vector";
 import type { CharacterRigBone, CharacterRigModel } from "./types";
 
 const IDLE_BONE_CANDIDATES = {
-  上半身: ["上半身", "spine", "Spine", "spine_01", "mixamorig:Spine"],
-  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "spine_02", "spine_03", "mixamorig:Spine2"],
-  首: ["首", "neck", "Neck", "neck_01", "mixamorig:Neck"],
-  頭: ["頭", "head", "Head", "head_01", "mixamorig:Head"],
-  左肩: ["左肩", "leftShoulder", "LeftShoulder", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
-  右肩: ["右肩", "rightShoulder", "RightShoulder", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
+  上半身: ["上半身", "spine", "Spine", "Bip001_Spine", "Bip001_Spine1", "spine_01", "mixamorig:Spine"],
+  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "Bip001_Spine2", "spine_02", "spine_03", "mixamorig:Spine2"],
+  首: ["首", "neck", "Neck", "Bip001_Neck", "neck_01", "mixamorig:Neck"],
+  頭: ["頭", "head", "Head", "Bip001_Head", "face_Head", "head_01", "mixamorig:Head"],
+  左肩: ["左肩", "leftShoulder", "LeftShoulder", "Bip001_L_Clavicle", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
+  右肩: ["右肩", "rightShoulder", "RightShoulder", "Bip001_R_Clavicle", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
 } as const;
 
 type IdleBoneName = keyof typeof IDLE_BONE_CANDIDATES;

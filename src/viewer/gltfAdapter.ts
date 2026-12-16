@@ -22,6 +22,18 @@ import type {
 import type { ShaderMode } from "./wuwaToonPlugin";
 
 const TARGET_CHARACTER_HEIGHT = 16;
+const ENDFIELD_SHADOW_MASK_MAT_RE = /^m_(?:eye(?:white)?shadow|hairshadow)/i;
+
+function isEndfieldShadowMaskMaterial(mat: Material | null | undefined): boolean {
+  if (!mat) return false;
+  if (ENDFIELD_SHADOW_MASK_MAT_RE.test(mat.name)) return true;
+  const anyMat = mat as unknown as {
+    albedoTexture?: { name?: string };
+    diffuseTexture?: { name?: string };
+  };
+  const texName = anyMat.albedoTexture?.name ?? anyMat.diffuseTexture?.name ?? "";
+  return /^t_actor_common_(?:eyeshadow|hairshadow)/i.test(texName);
+}
 
 function encodeAssetPath(relPath: string): string {
   return relPath
@@ -319,6 +331,19 @@ export class GltfCharacterAdapter implements CharacterAdapter {
 
       const meshes = container.meshes.filter((m) => m.getTotalVertices() > 0);
       const materials = [...container.materials];
+
+      // Hide Endfield shader-mask overlay meshes (eyeshadow / eyewhiteshadow / hairshadow)
+      // whose packed RGB mask textures render as opaque cyan under standard PBR.
+      for (const mat of materials) {
+        if (isEndfieldShadowMaskMaterial(mat)) {
+          mat.alpha = 0;
+        }
+      }
+      for (const mesh of meshes) {
+        if (isEndfieldShadowMaskMaterial(mesh.material)) {
+          mesh.isVisible = false;
+        }
+      }
 
       // Normalize meter-scale glTF models (~1.6m) to the viewer's ~16-unit height scale
       // and ground their feet at y = 0.

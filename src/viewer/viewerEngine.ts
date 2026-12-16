@@ -140,7 +140,7 @@ function createContactShadowTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
-const HEAD_BONE_CANDIDATES = ["頭", "head", "Head"] as const;
+const HEAD_BONE_CANDIDATES = ["頭", "head", "Head", "Bip001_Head", "face_Head"] as const;
 
 /**
  * Self-contained Babylon.js 3D viewport engine managing camera presets,

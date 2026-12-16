@@ -6,8 +6,8 @@ import type { Scene } from "@babylonjs/core/scene";
 
 import type { CharacterRigBone, CharacterRigModel } from "./types";
 
-const NECK_CANDIDATES = ["首", "neck", "Neck", "mixamorig:Neck", "neck_01"] as const;
-const HEAD_CANDIDATES = ["頭", "head", "Head", "mixamorig:Head", "Bip001 Head", "head_01"] as const;
+const NECK_CANDIDATES = ["首", "neck", "Neck", "Bip001_Neck", "mixamorig:Neck", "neck_01"] as const;
+const HEAD_CANDIDATES = ["頭", "head", "Head", "Bip001_Head", "face_Head", "mixamorig:Head", "Bip001 Head", "head_01"] as const;
 const LEFT_EYE_CANDIDATES = ["左目", "eye_l", "Eye_L", "LeftEye", "leftEye", "eye.L"] as const;
 const RIGHT_EYE_CANDIDATES = ["右目", "eye_r", "Eye_R", "RightEye", "rightEye", "eye.R"] as const;
 
