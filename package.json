@@ -14,6 +14,7 @@
     "pull:wuwa": "node scripts/pull-wuwa.ts",
     "pull:nte": "node scripts/pull-nte.ts",
     "pull:ake": "node scripts/pull-ake.ts",
+    "pull:mongil": "node scripts/pull-mongil.ts",
     "extract:mongil": "node scripts/extract-mongil.ts",
     "mcp:build": "tsc -p packages/mcp-server/tsconfig.json",
     "mcp:start": "node packages/mcp-server/dist/index.js",

@@ -31,6 +31,8 @@ export interface CharacterCatalogEntry {
   modelPath: string;
   /** Path relative to GACHA_ASSETS_ROOT (e.g. "originals/wuwa/yangyang/portrait.png"). */
   portraitPath?: string;
+  /** Optional modular face SkeletalMesh (.glb/.gltf) relative to GACHA_ASSETS_ROOT (e.g. Mongil). */
+  faceMeshPath?: string;
   /** Optional Warfarin/Endfield bone-driven face rig JSON relative to GACHA_ASSETS_ROOT. */
   faceRigPath?: string;
   /** Optional default looping idle clip (.glb) relative to GACHA_ASSETS_ROOT. */

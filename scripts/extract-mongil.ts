@@ -170,6 +170,9 @@ export async function importMongilModel(options: {
   sourcePath: string;
   name: string;
   slug?: string;
+  portraitPath?: string;
+  faceMeshRelPath?: string;
+  idleClipPath?: string;
   element?: string;
   weaponType?: string;
   gender?: string;
@@ -202,6 +205,11 @@ export async function importMongilModel(options: {
     const copied = await copyAssetTree(resolvedSource, modelDir);
     copied.sort((a, b) => a.split("/").length - b.split("/").length);
     primaryRelModel =
+      copied.find(
+        (f) =>
+          MODEL_EXTS.has(path.posix.extname(f).toLowerCase()) &&
+          !/_face\.(?:gltf|glb)$/i.test(f)
+      ) ??
       copied.find((f) => MODEL_EXTS.has(path.posix.extname(f).toLowerCase())) ??
       null;
     if (!primaryRelModel) {
@@ -224,6 +232,19 @@ export async function importMongilModel(options: {
     rarity: options.rarity ?? 5,
     format: resolveFormatFromFilename(primaryRelModel),
     modelPath: path.posix.join("originals", "mongil", slug, "model", primaryRelModel),
+    ...(options.portraitPath ? { portraitPath: options.portraitPath } : {}),
+    ...(options.faceMeshRelPath
+      ? {
+          faceMeshPath: path.posix.join(
+            "originals",
+            "mongil",
+            slug,
+            "model",
+            options.faceMeshRelPath
+          ),
+        }
+      : {}),
+    ...(options.idleClipPath ? { idleClipPath: options.idleClipPath } : {}),
     auxTextures: [],
     source: {
       repo: "local:stardive",

@@ -12,6 +12,7 @@ dist/
 
 # Reference repos & local pulled/generated assets (keep assets/icon.svg tracked)
 references/
+tools/umodel/
 assets/catalog.json
 assets/originals/
 assets/variants/

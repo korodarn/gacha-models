@@ -107,6 +107,7 @@ export interface BridgeCatalogEntry {
   format: "pmx" | "bpmx" | "glb" | "gltf";
   modelPath: string;
   portraitPath?: string;
+  faceMeshPath?: string;
   faceRigPath?: string;
   idleClipPath?: string;
   auxTextures: BridgeAuxTextureEntry[];

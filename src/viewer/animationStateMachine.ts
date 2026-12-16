@@ -4,6 +4,7 @@ import type { Camera } from "@babylonjs/core/Cameras/camera";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 
+import { findNamedBone } from "./boneMatcher";
 import { resolvePresetMorphWeights } from "./expressions";
 import {
   LipSyncController,
@@ -50,18 +51,18 @@ interface ExpressionTransition {
 }
 
 const CONTROLLED_BONE_CANDIDATES: Record<string, readonly string[]> = {
-  上半身: ["上半身", "spine", "Spine", "Bip001_Spine", "Bip001_Spine1", "spine_01", "mixamorig:Spine"],
-  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "Bip001_Spine2", "spine_02", "spine_03", "mixamorig:Spine2"],
+  上半身: ["上半身", "spine", "Spine", "spine1", "Bip001_Spine", "Bip001_Spine1", "spine_01", "mixamorig:Spine"],
+  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "spine2", "Bip001_Spine2", "spine_02", "spine_03", "mixamorig:Spine2"],
   首: ["首", "neck", "Neck", "Bip001_Neck", "neck_01", "mixamorig:Neck"],
   頭: ["頭", "head", "Head", "Bip001_Head", "face_Head", "head_01", "Bip001 Head", "mixamorig:Head"],
-  左肩: ["左肩", "leftShoulder", "LeftShoulder", "Bip001_L_Clavicle", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
-  右肩: ["右肩", "rightShoulder", "RightShoulder", "Bip001_R_Clavicle", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
+  左肩: ["左肩", "leftShoulder", "LeftShoulder", "l-clavicle", "Bip001_L_Clavicle", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
+  右肩: ["右肩", "rightShoulder", "RightShoulder", "r-clavicle", "Bip001_R_Clavicle", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
   左目: ["左目", "eye_l", "Eye_L", "LeftEye", "leftEye", "eye.L"],
   右目: ["右目", "eye_r", "Eye_R", "RightEye", "rightEye", "eye.R"],
-  左腕: ["左腕", "leftUpperArm", "LeftUpperArm", "Bip001_L_UpperArm", "upperarm_l", "mixamorig:LeftArm"],
-  左ひじ: ["左ひじ", "leftLowerArm", "LeftLowerArm", "Bip001_L_Forearm", "lowerarm_l", "mixamorig:LeftForeArm"],
-  右腕: ["右腕", "rightUpperArm", "RightUpperArm", "Bip001_R_UpperArm", "upperarm_r", "mixamorig:RightArm"],
-  右ひじ: ["右ひじ", "rightLowerArm", "RightLowerArm", "Bip001_R_Forearm", "lowerarm_r", "mixamorig:RightForeArm"],
+  左腕: ["左腕", "leftUpperArm", "LeftUpperArm", "l-upperarm", "Bip001_L_UpperArm", "upperarm_l", "mixamorig:LeftArm"],
+  左ひじ: ["左ひじ", "leftLowerArm", "LeftLowerArm", "l-forearm", "Bip001_L_Forearm", "lowerarm_l", "mixamorig:LeftForeArm"],
+  右腕: ["右腕", "rightUpperArm", "RightUpperArm", "r-upperarm", "Bip001_R_UpperArm", "upperarm_r", "mixamorig:RightArm"],
+  右ひじ: ["右ひじ", "rightLowerArm", "RightLowerArm", "r-forearm", "Bip001_R_Forearm", "lowerarm_r", "mixamorig:RightForeArm"],
 };
 
 function smoothstep01(t: number): number {
@@ -171,20 +172,14 @@ export class AnimationStateMachine {
     if (!model) return;
 
     for (const [canonicalName, candidates] of Object.entries(CONTROLLED_BONE_CANDIDATES)) {
-      for (const candidate of candidates) {
-        const lower = candidate.toLowerCase();
-        const found =
-          model.runtimeBones.find((b) => b.name === candidate) ??
-          model.runtimeBones.find((b) => b.name.toLowerCase() === lower);
-        if (found) {
-          this._bones.set(canonicalName, found);
-          this._blendedBones.set(canonicalName, Quaternion.Identity());
-          // Also index by the actual bone name if different (used by LookAtController).
-          if (found.name !== canonicalName && !this._bones.has(found.name)) {
-            this._bones.set(found.name, found);
-            this._blendedBones.set(found.name, Quaternion.Identity());
-          }
-          break;
+      const found = findNamedBone(model.runtimeBones, candidates);
+      if (found) {
+        this._bones.set(canonicalName, found);
+        this._blendedBones.set(canonicalName, Quaternion.Identity());
+        // Also index by the actual bone name if different (used by LookAtController).
+        if (found.name !== canonicalName && !this._bones.has(found.name)) {
+          this._bones.set(found.name, found);
+          this._blendedBones.set(found.name, Quaternion.Identity());
         }
       }
     }

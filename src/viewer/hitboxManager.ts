@@ -9,6 +9,7 @@ import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 
+import { findNamedBone } from "./boneMatcher";
 import type { BodyPartId, CharacterRigBone, CharacterRigModel } from "./types";
 
 interface HitboxSpec {
@@ -57,6 +58,8 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
       "Chest",
       "spine_03",
       "spine_02",
+      "spine2",
+      "spine1",
       "spine",
       "Spine",
       "Bip001_Spine2",
@@ -78,6 +81,7 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
       "LeftHand",
       "leftHand",
       "hand_l",
+      "l-hand",
       "Bip001_L_Hand",
       "Bip001_L_Forearm",
       "mixamorig:LeftHand",
@@ -96,6 +100,7 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
       "RightHand",
       "rightHand",
       "hand_r",
+      "r-hand",
       "Bip001_R_Hand",
       "Bip001_R_Forearm",
       "mixamorig:RightHand",
@@ -171,14 +176,7 @@ export class HitboxManager {
     const heightScale = Math.max(0.4, characterHeight / 16);
 
     for (const spec of HITBOX_SPECS) {
-      let bone: CharacterRigBone | undefined;
-      for (const candidate of spec.boneCandidates) {
-        const lower = candidate.toLowerCase();
-        bone =
-          model.runtimeBones.find((b) => b.name === candidate) ??
-          model.runtimeBones.find((b) => b.name.toLowerCase() === lower);
-        if (bone) break;
-      }
+      const bone = findNamedBone(model.runtimeBones, spec.boneCandidates);
       if (!bone) continue;
 
       const mat = new StandardMaterial(`hitboxMat_${spec.part}`, this._scene);

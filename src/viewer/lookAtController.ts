@@ -4,6 +4,7 @@ import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 
+import { findNamedBone } from "./boneMatcher";
 import type { CharacterRigBone, CharacterRigModel } from "./types";
 
 const NECK_CANDIDATES = ["首", "neck", "Neck", "Bip001_Neck", "mixamorig:Neck", "neck_01"] as const;
@@ -15,14 +16,7 @@ function findBone(
   bones: readonly CharacterRigBone[],
   candidates: readonly string[]
 ): CharacterRigBone | null {
-  for (const name of candidates) {
-    const lower = name.toLowerCase();
-    const found =
-      bones.find((b) => b.name === name) ??
-      bones.find((b) => b.name.toLowerCase() === lower);
-    if (found) return found;
-  }
-  return null;
+  return findNamedBone(bones, candidates);
 }
 
 function clamp(v: number, min: number, max: number): number {

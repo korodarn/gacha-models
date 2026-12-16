@@ -2,14 +2,15 @@ import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 
 const SECONDARY_BONE_RE =
-  /hair|skirt|cloth|coat|strap|ribbon|braid|ear|tail|cape|sleeve|bow|scarf|tie|bell|pendant|yifu|piaodai|pifeng/i;
+  /hair|skirt|cloth|coat|strap|ribbon|braid|ear|tail|cape|sleeve|bow|scarf|tie|bell|pendant|yifu|piaodai|pifeng|xiong|bust|breast|mune|boob|oppai|spring_/i;
+const BUST_BONE_RE = /xiong|bust|breast|mune|boob|oppai/i;
 const EXCLUDE_BONE_RE =
   /^(?:bip001_|face|eye|lip|brow|nose|tooth|jaw|tongue|head|neck|spine|pelvis|root|s_actor_)/i;
 
 interface SpringBoneItem {
   node: TransformNode;
   chainGain: number;
-  phase: number;
+  isBust: boolean;
   restQuat: Quaternion;
 }
 
@@ -41,11 +42,15 @@ export class GltfSpringPhysics {
   private readonly _tmpInvRoot = new Matrix();
   private readonly _tmpSwayQuat = new Quaternion();
 
-  // Spring state (pitch/roll sway angles in radians + angular velocities)
+  // Spring state (cloth/hair sway + bust jiggle)
   private _swayX = 0;
   private _swayZ = 0;
   private _velX = 0;
   private _velZ = 0;
+  private _bustX = 0;
+  private _bustY = 0;
+  private _bustVelX = 0;
+  private _bustVelY = 0;
 
   public constructor(
     rootNode: TransformNode,
@@ -54,7 +59,6 @@ export class GltfSpringPhysics {
   ) {
     this._rootNode = rootNode;
     const seen = new Set<string>();
-    let idx = 0;
 
     for (const node of candidateNodes) {
       if (!node.name || seen.has(node.name)) continue;
@@ -71,7 +75,7 @@ export class GltfSpringPhysics {
       this._bones.push({
         node,
         chainGain: estimateChainGain(node.name),
-        phase: (idx++ % 7) * 0.14,
+        isBust: BUST_BONE_RE.test(node.name),
         restQuat: rq,
       });
     }
@@ -88,6 +92,10 @@ export class GltfSpringPhysics {
       this._swayZ = 0;
       this._velX = 0;
       this._velZ = 0;
+      this._bustX = 0;
+      this._bustY = 0;
+      this._bustVelX = 0;
+      this._bustVelY = 0;
       this._initialized = false;
     }
   }
@@ -141,6 +149,7 @@ export class GltfSpringPhysics {
     const stiffness = 68;
     const damping = 8.5;
 
+    // Cloth/hair pendulum spring
     const accX = impulseX - stiffness * this._swayX - damping * this._velX;
     const accZ = impulseZ - stiffness * this._swayZ - damping * this._velZ;
 
@@ -149,20 +158,47 @@ export class GltfSpringPhysics {
     this._swayX = Math.max(-0.42, Math.min(0.42, this._swayX + this._velX * dt));
     this._swayZ = Math.max(-0.42, Math.min(0.42, this._swayZ + this._velZ * dt));
 
-    if (Math.abs(this._swayX) < 1e-4 && Math.abs(this._swayZ) < 1e-4) {
+    // Snappier bust jiggle spring (reacts to vertical bounce, translation, and yaw)
+    const bustImpY = Math.max(-28, Math.min(28, -vy * 1.15 - vz * 0.65));
+    const bustImpX = Math.max(-24, Math.min(24, -vx * 0.75 - wYaw * 3.0));
+    const bustStiff = 145;
+    const bustDamp = 6.2;
+
+    const bustAccY = bustImpY - bustStiff * this._bustY - bustDamp * this._bustVelY;
+    const bustAccX = bustImpX - bustStiff * this._bustX - bustDamp * this._bustVelX;
+
+    this._bustVelY += bustAccY * dt;
+    this._bustVelX += bustAccX * dt;
+    this._bustY = Math.max(-0.34, Math.min(0.34, this._bustY + this._bustVelY * dt));
+    this._bustX = Math.max(-0.28, Math.min(0.28, this._bustX + this._bustVelX * dt));
+
+    const hasClothSway = Math.abs(this._swayX) >= 1e-4 || Math.abs(this._swayZ) >= 1e-4;
+    const hasBustJiggle = Math.abs(this._bustY) >= 1e-4 || Math.abs(this._bustX) >= 1e-4;
+    if (!hasClothSway && !hasBustJiggle) {
       return;
     }
 
     for (const item of this._bones) {
-      const gain = item.chainGain;
-      const sx = this._swayX * gain;
-      const sz = this._swayZ * gain;
-      Quaternion.RotationYawPitchRollToRef(
-        sz * 0.35,
-        sx,
-        sz,
-        this._tmpSwayQuat
-      );
+      if (item.isBust) {
+        if (!hasBustJiggle) continue;
+        Quaternion.RotationYawPitchRollToRef(
+          this._bustX * 0.75,
+          this._bustY,
+          this._bustX * 0.35,
+          this._tmpSwayQuat
+        );
+      } else {
+        if (!hasClothSway) continue;
+        const gain = item.chainGain;
+        const sx = this._swayX * gain;
+        const sz = this._swayZ * gain;
+        Quaternion.RotationYawPitchRollToRef(
+          sz * 0.35,
+          sx,
+          sz,
+          this._tmpSwayQuat
+        );
+      }
 
       if (!item.node.rotationQuaternion) {
         item.node.rotationQuaternion = item.restQuat.clone();

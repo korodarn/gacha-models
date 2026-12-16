@@ -4,6 +4,7 @@ import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import type { Bone } from "@babylonjs/core/Bones/bone";
 import type { Material } from "@babylonjs/core/Materials/material";
+import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { Space } from "@babylonjs/core/Maths/math.axis";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
@@ -12,8 +13,14 @@ import type { MorphTarget } from "@babylonjs/core/Morph/morphTarget";
 import type { Scene } from "@babylonjs/core/scene";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
+import { BoneFacialMorphController } from "./boneFacialMorphs";
+import { findNamedBone } from "./boneMatcher";
 import { EndfieldFaceRig, type WarfarinFaceRigData } from "./endfieldFaceRig";
 import { GltfSpringPhysics } from "./gltfSpringPhysics";
+import {
+  classifyGltfMaterialCategory,
+  GltfToonMaterialPlugin,
+} from "./gltfToonPlugin";
 import type {
   CharacterAdapter,
   CharacterBounds,
@@ -22,10 +29,11 @@ import type {
   LoadedCharacterHandle,
   ModelStats,
 } from "./types";
-import type { ShaderMode } from "./wuwaToonPlugin";
+import type { ShaderMode, WuWaSharedUniformState } from "./wuwaToonPlugin";
 
 const TARGET_CHARACTER_HEIGHT = 16;
-const ENDFIELD_SHADOW_MASK_MAT_RE = /^m_(?:eye(?:white)?shadow|hairshadow)/i;
+const ENDFIELD_SHADOW_MASK_MAT_RE =
+  /(?:^m_(?:eye(?:white)?shadow|hairshadow)|_(?:bangshair|eye)_shadow_mi)/i;
 
 function isEndfieldShadowMaskMaterial(mat: Material | null | undefined): boolean {
   if (!mat) return false;
@@ -248,6 +256,7 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   private readonly _extraDisposables: Array<{ dispose(): void }>;
   private readonly _springPhysics: GltfSpringPhysics;
   private readonly _materials: Material[];
+  private readonly _toonPlugins: GltfToonMaterialPlugin[];
   private readonly _rigModel: CharacterRigModel;
   private readonly _boneNames: string[];
   private readonly _morphNames: string[];
@@ -263,6 +272,7 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     springPhysics: GltfSpringPhysics,
     meshes: AbstractMesh[],
     materials: Material[],
+    toonPlugins: GltfToonMaterialPlugin[],
     rigModel: CharacterRigModel,
     boneNames: string[],
     morphNames: string[],
@@ -276,6 +286,7 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     this._springPhysics = springPhysics;
     this.meshes = meshes;
     this._materials = materials;
+    this._toonPlugins = toonPlugins;
     this._rigModel = rigModel;
     this._boneNames = boneNames;
     this._morphNames = morphNames;
@@ -325,8 +336,11 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     // glTF PBR materials do not use MMD toon outline shells.
   }
 
-  public setShaderMode(_mode: ShaderMode): void {
-    // glTF PBR materials render with standard Babylon PBR pipeline.
+  public setShaderMode(mode: ShaderMode): void {
+    const enabled = mode === "toon";
+    for (const plugin of this._toonPlugins) {
+      plugin.isEnabled = enabled;
+    }
   }
 
   public setOutlineWidthScale(_scale: number): void {
@@ -365,6 +379,16 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
  */
 export class GltfCharacterAdapter implements CharacterAdapter {
   public readonly supportedFormats = ["glb", "gltf"] as const;
+  private readonly _sharedShaderState?: WuWaSharedUniformState;
+  private readonly _getShaderMode?: () => ShaderMode;
+
+  public constructor(
+    sharedShaderState?: WuWaSharedUniformState,
+    getShaderMode?: () => ShaderMode
+  ) {
+    this._sharedShaderState = sharedShaderState;
+    this._getShaderMode = getShaderMode;
+  }
 
   public async load(
     scene: Scene,
@@ -422,8 +446,9 @@ export class GltfCharacterAdapter implements CharacterAdapter {
       rootNode = new TransformNode(`character_${entry.slug}`, scene);
       const gltfRoot = new TransformNode(`gltf_root_${entry.slug}`, scene);
       gltfRoot.parent = rootNode;
-      // glTF characters face +Z whereas the viewer camera & MMD convention face -Z.
-      gltfRoot.rotation.y = Math.PI;
+      // Standard glTF characters (e.g. Endfield) face +Z -> rotate 180° to face -Z.
+      // UModel-exported UE5 Mongil glTFs face -X -> rotate -90° to face -Z.
+      gltfRoot.rotation.y = entry.game === "mongil" ? -Math.PI / 2 : Math.PI;
 
       for (const topNode of container.rootNodes) {
         topNode.parent = gltfRoot;
@@ -431,15 +456,135 @@ export class GltfCharacterAdapter implements CharacterAdapter {
 
       const meshes = container.meshes.filter((m) => m.getTotalVertices() > 0);
       const materials = [...container.materials];
+      const allTransformNodes: TransformNode[] = [...container.transformNodes];
+      const extraDisposables: Array<{ dispose(): void }> = [];
+      const faceSyncPairs: Array<{ src: TransformNode; dst: TransformNode }> = [];
 
-      // Hide Endfield shader-mask overlay meshes (eyeshadow / eyewhiteshadow / hairshadow)
-      // whose packed RGB mask textures render as opaque cyan under standard PBR.
+      // Load optional modular face SkeletalMesh (e.g. Mongil Face/<Name>_Face.gltf)
+      // into the same gltfRoot so scale, grounding, and facing stay aligned.
+      if (entry.faceMeshPath && !scene.isDisposed) {
+        try {
+          const encodedFacePath = encodeAssetPath(entry.faceMeshPath);
+          const faceSlash = encodedFacePath.lastIndexOf("/");
+          const faceRootUrl =
+            faceSlash >= 0
+              ? `${base}/${encodedFacePath.slice(0, faceSlash + 1)}`
+              : `${base}/`;
+          const faceFileName =
+            faceSlash >= 0 ? encodedFacePath.slice(faceSlash + 1) : encodedFacePath;
+
+          const faceContainer = await LoadAssetContainerAsync(faceFileName, scene, {
+            rootUrl: faceRootUrl,
+            pluginOptions: {
+              gltf: {
+                preprocessUrlAsync: async (url: string) => {
+                  try {
+                    const baseHref =
+                      typeof window !== "undefined" ? window.location.href : "http://127.0.0.1/";
+                    return new URL(url, baseHref).href;
+                  } catch {
+                    return url;
+                  }
+                },
+              },
+            },
+          });
+
+          if (scene.isDisposed) {
+            faceContainer.dispose();
+          } else {
+            faceContainer.addAllToScene();
+            extraDisposables.push(faceContainer);
+
+            // Attach modular face directly to the body's Head bone (unwrapping glTF's
+            // __root__ so we don't double-flip Z handedness).
+            const bodyHeadNode = findNamedBone(container.transformNodes, [
+              "Head",
+              "Bip001_Head",
+              "head",
+            ]);
+            if (bodyHeadNode) {
+              for (const topNode of faceContainer.rootNodes) {
+                const children = [...topNode.getChildren(undefined, true)];
+                if (topNode.name === "__root__" && children.length > 0) {
+                  for (const child of children) {
+                    child.parent = bodyHeadNode;
+                  }
+                } else {
+                  topNode.parent = bodyHeadNode;
+                }
+              }
+            } else {
+              for (const topNode of faceContainer.rootNodes) {
+                topNode.parent = gltfRoot;
+              }
+            }
+
+            for (const m of faceContainer.meshes) {
+              if (m.getTotalVertices() > 0) meshes.push(m);
+            }
+            for (const mat of faceContainer.materials) {
+              materials.push(mat);
+            }
+            for (const ftn of faceContainer.transformNodes) {
+              allTransformNodes.push(ftn);
+            }
+
+            // Pair any other matching bone TransformNodes when not parented to Head.
+            if (!bodyHeadNode) {
+              const bodyNodes = new Map<string, TransformNode>();
+              for (const tn of container.transformNodes) {
+                if (tn.name && !bodyNodes.has(tn.name)) {
+                  bodyNodes.set(tn.name, tn);
+                }
+              }
+              for (const ftn of faceContainer.transformNodes) {
+                if (!ftn.name) continue;
+                const src = bodyNodes.get(ftn.name);
+                if (src) {
+                  faceSyncPairs.push({ src, dst: ftn });
+                }
+              }
+            }
+          }
+        } catch {
+          // Optional modular face mesh failed to load; continue with body mesh.
+        }
+      }
+
+      // Hide Endfield/Mongil shader-mask overlay meshes (eyeshadow / hairshadow)
+      // whose mask/placeholder materials render as opaque cyan or yellow under PBR.
+      const toonPlugins: GltfToonMaterialPlugin[] = [];
+      const toonEnabled = (this._getShaderMode?.() ?? "toon") === "toon";
       for (const mat of materials) {
         if (isEndfieldShadowMaskMaterial(mat)) {
           mat.alpha = 0;
+          const pbr = mat as unknown as { transparencyMode?: number };
+          if ("transparencyMode" in pbr) {
+            pbr.transparencyMode = 2; // PBRMATERIAL_ALPHABLEND
+          }
+          continue;
+        }
+        if (this._sharedShaderState && mat instanceof PBRMaterial) {
+          const category = classifyGltfMaterialCategory(mat.name);
+          toonPlugins.push(
+            new GltfToonMaterialPlugin(
+              mat,
+              category,
+              this._sharedShaderState,
+              toonEnabled
+            )
+          );
         }
       }
       for (const mesh of meshes) {
+        // Prevent Babylon from falsely frustum-culling skinned sub-meshes (like faces)
+        // when zooming in or dragging, since static bounds reflect the unskinned rest pose.
+        mesh.alwaysSelectAsActiveMesh = true;
+        // UE5 / Unity anime glTFs pack outline/shadow/mask weights into COLOR_0
+        // rather than albedo tint; disable vertex color multiplication so skin,
+        // eyes, and cloth render with their true diffuse texture colors.
+        mesh.useVertexColors = false;
         if (isEndfieldShadowMaskMaterial(mesh.material)) {
           mesh.isVisible = false;
         }
@@ -483,7 +628,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
       // Build unified morph target controller across all MorphTargetManagers.
       const morphTargetsByName = new Map<string, MorphTarget[]>();
       const morphNames: string[] = [];
-      for (const mesh of container.meshes) {
+      for (const mesh of meshes) {
         const manager = mesh.morphTargetManager;
         if (!manager) continue;
         for (let i = 0; i < manager.numTargets; i++) {
@@ -498,8 +643,6 @@ export class GltfCharacterAdapter implements CharacterAdapter {
           list.push(target);
         }
       }
-
-      const extraDisposables: Array<{ dispose(): void }> = [];
 
       // Load optional Warfarin/Endfield bone-driven facial rig (face.json).
       let faceRig: EndfieldFaceRig | null = null;
@@ -521,6 +664,20 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         }
       }
 
+      // Fallback bone-driven facial morphs (e.g. Mongil Face skeletal rigs)
+      let boneFacialMorphs: BoneFacialMorphController | null = null;
+      if (!faceRig && morphNames.length === 0) {
+        const candidate = new BoneFacialMorphController(
+          rootNode,
+          allTransformNodes
+        );
+        if (candidate.hasFacialBones()) {
+          boneFacialMorphs = candidate;
+          for (const vm of candidate.getMorphNames()) {
+            morphNames.push(vm);
+          }
+        }
+      }
       // Load and retarget optional looping idle clip (clips/idle.glb),
       // excluding facial rig bones so EndfieldFaceRig owns eyes/lips/jaw cleanly.
       const faceBoneSet = new Set(faceRig?.getBoneNames() ?? []);
@@ -546,6 +703,17 @@ export class GltfCharacterAdapter implements CharacterAdapter {
             const srcGroup: AnimationGroup | undefined = clipContainer.animationGroups[0];
             if (srcGroup) {
               const nodeByName = new Map<string, TransformNode>();
+              // Prefer actual skeleton joint TransformNodes so outer wrapper nodes
+              // sharing the character name (e.g. Mongil's root "Verna" vs bone "Verna")
+              // never shadow the real skeleton bone.
+              for (const skeleton of container.skeletons) {
+                for (const bone of skeleton.bones) {
+                  const tn = bone.getTransformNode();
+                  if (tn && bone.name && !nodeByName.has(bone.name)) {
+                    nodeByName.set(bone.name, tn);
+                  }
+                }
+              }
               for (const tn of container.transformNodes) {
                 if (tn.name && !nodeByName.has(tn.name)) {
                   nodeByName.set(tn.name, tn);
@@ -589,7 +757,20 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         for (const wrapper of boneWrappers) {
           wrapper.applyPostAnimation(hasIdleClip);
         }
+        for (const { src, dst } of faceSyncPairs) {
+          dst.position.copyFrom(src.position);
+          if (src.rotationQuaternion) {
+            if (!dst.rotationQuaternion) {
+              dst.rotationQuaternion = src.rotationQuaternion.clone();
+            } else {
+              dst.rotationQuaternion.copyFrom(src.rotationQuaternion);
+            }
+          } else {
+            dst.rotation.copyFrom(src.rotation);
+          }
+        }
         faceRig?.reapplyPose();
+        boneFacialMorphs?.reapplyPose();
         springPhysics.stepAndApply(dtSec, hasIdleClip);
       });
       extraDisposables.push({
@@ -610,6 +791,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
               }
             }
             faceRig?.setMorphWeight(morphName, weight);
+            boneFacialMorphs?.setMorphWeight(morphName, weight);
           },
           resetMorphWeights(): void {
             for (const targets of morphTargetsByName.values()) {
@@ -618,6 +800,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
               }
             }
             faceRig?.resetMorphWeights();
+            boneFacialMorphs?.resetMorphWeights();
           },
         },
       };
@@ -645,6 +828,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         springPhysics,
         meshes,
         materials,
+        toonPlugins,
         rigModel,
         runtimeBones.map((b) => b.name),
         morphNames,

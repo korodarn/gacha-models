@@ -1,15 +1,16 @@
 import { Space } from "@babylonjs/core/Maths/math.axis";
 import { Quaternion } from "@babylonjs/core/Maths/math.vector";
 
+import { findNamedBone } from "./boneMatcher";
 import type { CharacterRigBone, CharacterRigModel } from "./types";
 
 const IDLE_BONE_CANDIDATES = {
-  上半身: ["上半身", "spine", "Spine", "Bip001_Spine", "Bip001_Spine1", "spine_01", "mixamorig:Spine"],
-  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "Bip001_Spine2", "spine_02", "spine_03", "mixamorig:Spine2"],
+  上半身: ["上半身", "spine", "Spine", "spine1", "Bip001_Spine", "Bip001_Spine1", "spine_01", "mixamorig:Spine"],
+  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "spine2", "Bip001_Spine2", "spine_02", "spine_03", "mixamorig:Spine2"],
   首: ["首", "neck", "Neck", "Bip001_Neck", "neck_01", "mixamorig:Neck"],
   頭: ["頭", "head", "Head", "Bip001_Head", "face_Head", "head_01", "mixamorig:Head"],
-  左肩: ["左肩", "leftShoulder", "LeftShoulder", "Bip001_L_Clavicle", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
-  右肩: ["右肩", "rightShoulder", "RightShoulder", "Bip001_R_Clavicle", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
+  左肩: ["左肩", "leftShoulder", "LeftShoulder", "l-clavicle", "Bip001_L_Clavicle", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
+  右肩: ["右肩", "rightShoulder", "RightShoulder", "r-clavicle", "Bip001_R_Clavicle", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
 } as const;
 
 type IdleBoneName = keyof typeof IDLE_BONE_CANDIDATES;
@@ -62,15 +63,9 @@ export class ProceduralIdleController {
     for (const [role, candidates] of Object.entries(IDLE_BONE_CANDIDATES) as Array<
       [IdleBoneName, readonly string[]]
     >) {
-      for (const candidate of candidates) {
-        const lower = candidate.toLowerCase();
-        const found =
-          model.runtimeBones.find((b) => b.name === candidate) ??
-          model.runtimeBones.find((b) => b.name.toLowerCase() === lower);
-        if (found) {
-          this._bones.set(role, found);
-          break;
-        }
+      const found = findNamedBone(model.runtimeBones, candidates);
+      if (found) {
+        this._bones.set(role, found);
       }
     }
 

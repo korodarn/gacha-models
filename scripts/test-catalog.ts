@@ -22,6 +22,8 @@ import {
   importMongilModel,
   scanManifestCharacterAssets,
 } from "./extract-mongil.ts";
+import { discoverMongilCharacters } from "./pull-mongil.ts";
+import { convertPsaToGlb } from "./lib/psaToGlb.ts";
 import {
   classifyAuxSlot,
   matchEntries,
@@ -357,4 +359,78 @@ test("scanManifestCharacterAssets and importMongilModel handle Mongil Stardive f
   } finally {
     await fsp.rm(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("discoverMongilCharacters parses PC folders, skins, idles, and portraits", async () => {
+  const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "gacha-mongil-pc-"));
+  try {
+    const manifestPath = path.join(tmpRoot, "Manifest_UFSFiles_Win64.txt");
+    await fsp.writeFile(
+      manifestPath,
+      [
+        "BigCat/Content/BigCat/Character/PC/Mina/Mina.uasset\t2026-11-06T00:00:00Z",
+        "BigCat/Content/BigCat/Character/PC/Mina/MinaBlack.uasset\t2026-11-06T00:00:00Z",
+        "BigCat/Content/BigCat/Character/PC/Mina/Mina_Body_B.uasset\t2026-11-06T00:00:00Z",
+        "BigCat/Content/BigCat/Character/PC/Mina/Animation/Sequence/Mina_N_Idle.uasset\t2026-11-06T00:00:00Z",
+        "BigCat/Content/BigCat/UI/Texture/Character/Img_CharacterIllust_Mina.uasset\t2026-11-06T00:00:00Z",
+        "BigCat/Content/BigCat/Character/PC/VernaSummer/VernaSummer.uasset\t2026-11-06T00:00:00Z",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const chars = await discoverMongilCharacters(manifestPath);
+    assert.equal(chars.length, 2);
+    assert.equal(chars[0].name, "Mina");
+    assert.equal(chars[0].isSkin, false);
+    assert.equal(chars[0].altMeshAssets.length, 1);
+    assert.equal(chars[0].idleAnimAssets.length, 1);
+    assert.equal(chars[0].textureAssets.length, 1);
+    assert.ok(chars[0].portraitAsset?.endsWith("Img_CharacterIllust_Mina.uasset"));
+
+    assert.equal(chars[1].name, "VernaSummer");
+    assert.equal(chars[1].isSkin, true);
+    assert.equal(chars[1].baseCharacterName, "Verna");
+  } finally {
+    await fsp.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("convertPsaToGlb converts ActorX .psa chunks into a valid glTF 2.0 binary", () => {
+  function makeChunk(id: string, dataSize: number, dataCount: number, payload: Buffer): Buffer {
+    const hdr = Buffer.alloc(32, 0);
+    hdr.write(id, 0, "ascii");
+    hdr.writeUInt32LE(dataSize, 24);
+    hdr.writeUInt32LE(dataCount, 28);
+    return Buffer.concat([hdr, payload]);
+  }
+
+  const head = makeChunk("ANIMHEAD", 0, 0, Buffer.alloc(0));
+  const bonePayload = Buffer.alloc(120, 0);
+  bonePayload.write("Verna_Root", 0, "ascii");
+  bonePayload.writeInt32LE(-1, 72);
+  const bones = makeChunk("BONENAMES", 120, 1, bonePayload);
+
+  const animPayload = Buffer.alloc(168, 0);
+  animPayload.write("Verna_N_Idle", 0, "ascii");
+  animPayload.writeInt32LE(1, 128);
+  animPayload.writeFloatLE(30, 152);
+  animPayload.writeInt32LE(0, 160);
+  animPayload.writeInt32LE(2, 164);
+  const anims = makeChunk("ANIMINFO", 168, 1, animPayload);
+
+  const keyPayload = Buffer.alloc(32 * 2, 0);
+  keyPayload.writeFloatLE(1, 24); // frame 0 qw = 1
+  keyPayload.writeFloatLE(1, 32 + 24); // frame 1 qw = 1
+  const keys = makeChunk("ANIMKEYS", 32, 2, keyPayload);
+
+  const glb = convertPsaToGlb(Buffer.concat([head, bones, anims, keys]));
+  assert.equal(glb.subarray(0, 4).toString("ascii"), "glTF");
+  const jsonLen = glb.readUInt32LE(12);
+  const doc = JSON.parse(glb.subarray(20, 20 + jsonLen).toString("utf8")) as {
+    nodes: Array<{ name: string }>;
+    animations: Array<{ name: string; channels: unknown[] }>;
+  };
+  assert.equal(doc.nodes[0].name, "Verna_Root");
+  assert.equal(doc.animations[0].name, "Verna_N_Idle");
+  assert.equal(doc.animations[0].channels.length, 2);
 });

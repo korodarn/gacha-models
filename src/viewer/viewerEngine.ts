@@ -44,6 +44,7 @@ import { MmdWasmPhysicsRuntimeImpl } from "babylon-mmd/esm/Runtime/Optimized/Phy
 
 import type { CharacterCatalogEntry } from "../types/catalog";
 import { AnimationStateMachine, type ReactionKind } from "./animationStateMachine";
+import { findNamedBone } from "./boneMatcher";
 import { EXPRESSION_PRESETS, resolvePresetMorphWeights } from "./expressions";
 import { HitboxManager } from "./hitboxManager";
 import type { LipSyncSnapshot, SpeakingInput } from "./lipSyncController";
@@ -411,7 +412,10 @@ export class ViewerEngine {
         () => this._shaderSettings.mode,
         () => this._shaderSettings.eyeThroughHairAlpha
       ),
-      new GltfCharacterAdapter(),
+      new GltfCharacterAdapter(
+        this._sharedShaderState,
+        () => this._shaderSettings.mode
+      ),
     ];
 
     this._stateMachine = new AnimationStateMachine(
@@ -1565,12 +1569,7 @@ export class ViewerEngine {
     if (!mmdMesh || !mmdMesh.metadata?.skeleton) {
       const rigModel: CharacterRigModel | null = this._activeCharacter.getRigModel();
       if (rigModel) {
-        this._headBone =
-          rigModel.runtimeBones.find((b) =>
-            (HEAD_BONE_CANDIDATES as readonly string[]).some(
-              (c) => c.toLowerCase() === b.name.toLowerCase()
-            )
-          ) ?? null;
+        this._headBone = findNamedBone(rigModel.runtimeBones, HEAD_BONE_CANDIDATES);
         for (const [name, weight] of this._morphWeights) {
           rigModel.morph.setMorphWeight(name, weight);
         }
