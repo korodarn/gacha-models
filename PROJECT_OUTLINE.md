@@ -251,3 +251,101 @@ Use this quick decision table across milestones and post-playtest iteration loop
 **Playtest Rhythm Rule of Thumb:**
 - Stay on **`Orchestrator (Neon)`** when starting a new milestone (`M1` -> `M8`) or debugging rendering/physics/Wayland quirks.
 - Switch to **`Gemini 4 Hydrogen`** for quick back-and-forth polish passes after playtesting a working build.
+
+---
+
+## 7. Post-M8 Roadmap: Consistency, Puller UI, New Interactions, & Scenes (Easiest -> Hardest)
+
+Now that the core viewer, Tauri Wayland overlay, MCP bridge, and multi-game adapters (`wuwa`, `nte`, `ake`, `mongil`) are in place, the following additions are prioritized from **easiest to hardest** to evolve the app into a more consistent, customizable "gacha pet" & scene viewer.
+
+### Prioritized Summary
+
+| Priority | Addition | Complexity | Primary Files / Areas | Recommended Model |
+| :--- | :--- | :--- | :--- | :--- |
+| **P1** | Error Logging Polish & Copyable Log Notice | **Easiest** | `vite.config.ts`, `src/App.tsx`, `logs/viewer-errors.log` | **`Gemini 4 Hydrogen`** |
+| **P2** | Expanded Hitboxes (Feet / Legs) & Kick Reactions | **Easy** | `src/viewer/hitboxManager.ts`, `src/viewer/animationStateMachine.ts`, `src/viewer/types.ts` | **`Gemini 4 Hydrogen`** |
+| **P3** | In-App Model Puller & Importer UI (`--list` + Import All) | **Easy–Medium** | `src/components/`, `vite.config.ts`, `scripts/pull-*.ts` | **`Gemini 4 Hydrogen`** *(Neon if process-streaming/Tauri IPC gets complex)* |
+| **P4** | Cross-Game Action Consistency (`wave`, Arm Poses, Bone Normalization) | **Medium** | `src/viewer/animationStateMachine.ts`, `src/viewer/boneMatcher.ts` | **`Orchestrator (Neon)`** *(Hydrogen for extra pose presets)* |
+| **P5** | Unified Look-At Cursor (Head + Eyes Together Across All 4 Games) | **Medium** | `src/viewer/lookAtController.ts`, `src/viewer/endfieldFaceRig.ts` | **`Orchestrator (Neon)`** *(Hydrogen for Mongil bone patterns & sliders)* |
+| **P6** | Pulling & Mapping Additional Animations (WuWa, NTE, AKE, Mongil) | **Medium–Hard** | `scripts/pull-ake.ts`, `scripts/pull-mongil.ts`, `assets/motions/` | **`Gemini 4 Hydrogen`** *(puller/UI)* / **`Orchestrator (Neon)`** *(retargeting)* |
+| **P7** | Clothing Separation Assessment & External Skin / Outfit Loading | **Hard** | `src/viewer/`, `assets/variants/`, `gacha-model-editor`, [OUTFIT_MODDING_AND_BLENDER_MCP.md](docs/OUTFIT_MODDING_AND_BLENDER_MCP.md) | **`Gemini 4 Hydrogen`** *(inspector/importer/Blender MCP runs)* / **`Orchestrator (Neon)`** *(mesh/material swaps & `bpy` template)* |
+| **P8** | 3D Background Scenes, Environments, & Walking / Full Idle Mode | **Hardest** | `src/viewer/viewerEngine.ts`, `assets/scenes/`, `references/endfield-studio` | **`Orchestrator (Neon)`** *(Hydrogen for extra stage presets)* |
+
+---
+
+### P1 (Easiest) — Error Logging Polish & Copyable Log Notice
+- **Current State:** `vite.config.ts` already exposes `POST /assets/__log` writing to `logs/viewer-errors.log`, and `src/App.tsx` posts some errors there.
+- **Goal:** Make every failure (model load, shader compile, pull script, adapter mismatch, WebSocket/MCP error) log with a clear area tag (`[viewer]`, `[puller]`, `[adapter]`, `[shader]`, `[mcp]`) and surface a non-intrusive toast/banner in the UI.
+- **Deliverables:**
+  - Standardize log format in `logs/viewer-errors.log` with area tags and timestamps.
+  - Add an in-app error notice toast with a **"Copy Log Ref"** button that copies the exact log file path, area tag, timestamp, and short error summary to the clipboard so it can be pasted straight into chat for targeted fixes.
+- **Recommended Model:** **`Gemini 4 Hydrogen`** — self-contained UI toast + log formatting.
+
+### P2 (Easy) — Expanded Body Hitboxes (Feet / Legs) & Kick Reactions
+- **Current State:** `src/viewer/hitboxManager.ts` defines 6 zones (`head`, `face`, `hair`, `torso`, `hand_l`, `hand_r`). All 4 game rigs already expose foot/leg bones (`左足首`/`右足首`, `Bip001_L_Foot`/`Bip001_R_Foot`, `*-L-Foot`/`*-R-Foot`).
+- **Goal:** Add lower-body interaction targets so clicking/poking feet or legs triggers playful reactions.
+- **Deliverables:**
+  - Extend `BodyPartId` (`src/viewer/types.ts`) and `HITBOX_SPECS` (`src/viewer/hitboxManager.ts`) with `foot_l`, `foot_r` (and optionally `leg_l`, `leg_r`).
+  - Add `kick_l` / `kick_r` procedural reactions in `animationStateMachine.ts` and forward the new part IDs through `poll_interactions` / MCP.
+- **Recommended Model:** **`Gemini 4 Hydrogen`** — follows the existing `HITBOX_SPECS` pattern (best implemented alongside or right after P4 so kicks work across all rigs).
+
+### P3 (Easy–Medium) — In-App Model Puller & Importer UI
+- **Current State:** All 4 pull scripts (`scripts/pull-wuwa.ts`, `scripts/pull-nte.ts`, `scripts/pull-ake.ts`, `scripts/pull-mongil.ts`) already support `--list` on the CLI, but there is no in-app UI to browse or pull models.
+- **Goal:** Let users discover, select, and pull models directly from the viewer without opening a terminal.
+- **Deliverables:**
+  - Add a **"Pull / Import Models"** button in the HUD opening a modal/drawer.
+  - Game selector (`WuWa`, `NTE`, `AKE`, `Mongil`) that runs the corresponding `--list` catalog query, shows available models/skins with search/filter and "Already Pulled" badges.
+  - Per-character checkboxes + **"Pull Selected"** and **"Import All"** actions, streaming live progress (including extraction/conversion steps for Mongil) and routing any failures to `logs/viewer-errors.log` with a copyable error notice.
+- **Recommended Model:** **`Gemini 4 Hydrogen`** for the modal UI and Vite dev-middleware endpoints wrapping the existing pull scripts; switch to **`Orchestrator (Neon)`** if Tauri production-build sidecar spawning or cancellation requires Rust IPC work.
+
+### P4 (Medium) — Cross-Game Action Consistency (`wave`, Arm Poses, & Bone Normalization)
+- **Root Cause Found:** `src/viewer/animationStateMachine.ts` (`_computeReactionPose()` and `_computeSpeakingPose()`) currently hardcodes Japanese MMD bone names (`"頭"`, `"首"`, `"上半身"`, `"左肩"`, `"左腕"`, `"左ひじ"`, etc.). As a result, `wave_l`/`wave_r`, `headpat`, `face_poke`, `torso_poke`, `nod`, and `shake_head` work on WuWa/NTE (`.pmx`) but do nothing on AKE (`Bip001_*`) and Mongil (`<Char>-L-UpperArm`, etc.).
+- **Goal:** Make every reaction and standing pose work consistently across all 4 games, and add selectable arm/standing pose variations.
+- **Deliverables:**
+  - Refactor `animationStateMachine.ts` to resolve canonical bone roles (`head`, `neck`, `spine_upper`, `shoulder_l/r`, `upper_arm_l/r`, `forearm_l/r`, `thigh_l/r`, `calf_l/r`, `foot_l/r`) via `src/viewer/boneMatcher.ts`, with per-rig rest-pose axis normalization so rotations bend the same direction on MMD, Bip001/UE, and Mongil skeletons.
+  - Add selectable **Standing & Arm Pose Presets** (`stand_neutral`, `arms_relaxed`, `arms_crossed`, `hand_on_hip`, `wave_l`, `wave_r`, `wave_overhead`) that blend cleanly with `ProceduralIdleController`.
+- **Recommended Model:** **`Orchestrator (Neon)`** for the cross-rig quaternion/local-axis normalization math; **`Gemini 4 Hydrogen`** for adding extra pose presets and HUD buttons once the normalizer is in place.
+
+### P5 (Medium) — Unified Look-At Cursor (Head + Eyes Together Across All 4 Games)
+- **Root Cause Found:**
+  - `src/viewer/lookAtController.ts` only rotates `LEFT_EYE_CANDIDATES` / `RIGHT_EYE_CANDIDATES` (`["左目", "eye_l", ...]`), which matches WuWa/NTE `.pmx` models.
+  - **Mongil** (`Verna_Face.gltf`) has eye bones named `Verna_L_Bn_Eye_Low` / `Verna_R_Bn_Eye_Low`, which miss the exact-name candidate list.
+  - **AKE** (`face.json`) does not use simple eye-bone rotation; it drives gaze via `EndfieldFaceRig` pose controls (`eye_offset_u/d/l/r_{L,R}_ctrl`).
+- **Goal:** Give every character natural, consistent **head + eye** cursor tracking.
+- **Deliverables:**
+  - Expand `lookAtController.ts` with pattern matching for Mongil eye bones (`*_L_Bn_Eye*` / `*_R_Bn_Eye*`).
+  - Add a gaze-offset hook on `EndfieldFaceRig` (`src/viewer/endfieldFaceRig.ts`) so AKE characters smoothly blend `eye_offset_{u,d,l,r}_{L,R}_ctrl` alongside head/neck rotation.
+  - Normalize head vs. eye tracking weights across all 4 games and expose Head Weight / Eye Weight sliders in the HUD.
+- **Recommended Model:** **`Orchestrator (Neon)`** for `EndfieldFaceRig` gaze blending and coordinate calibration; **`Gemini 4 Hydrogen`** for Mongil bone-pattern matching and UI sliders.
+
+### P6 (Medium–Hard) — Pulling & Mapping Additional Animations (WuWa, NTE, AKE, Mongil)
+- **Current State & Upstream Opportunities:**
+  - **AKE (`studio.warfarin.wiki`):** `scripts/pull-ake.ts` currently downloads only a single `idle.glb` from each operator's `clipsFile` (`clipsList`), even though upstream serves many clips (team idles, dialog loops, combat/walk/run/emotes).
+  - **Mongil:** `scripts/pull-mongil.ts` + `scripts/lib/psaToGlb.ts` currently convert only one idle `.psa` -> `idle.glb`, while `Manifest_UFSFiles_Win64.txt` lists additional animation assets.
+  - **WuWa / NTE:** `assets/motions/shared/` is already part of the catalog layout for reusable `.vmd`/`.bvmd` clips (leverages `references/phoshco-model-viewer` / `references/babylon-mmd-viewer` motion playback).
+- **Goal:** Expand the animation library per character and support cross-model animation reuse where rigs are compatible.
+- **Deliverables:**
+  - Update `pull-ake.ts` and `pull-mongil.ts` to pull/convert multiple categorized clips (`idle`, `walk`, `run`, `emote`, `combat`) into `originals/<game>/<slug>/clips/` and list them in `meta.json`.
+  - Add an in-viewer **Animation / Clip Picker** (per-character clips + `assets/motions/shared/`).
+  - Investigate and implement bone-name retargeting so compatible humanoid `.glb` clips can play across AKE/Mongil characters (and explore `.vmd` <-> humanoid mapping).
+- **Recommended Model:** **`Gemini 4 Hydrogen`** for extending `pull-ake.ts` / `pull-mongil.ts` and building the clip picker UI; **`Orchestrator (Neon)`** for cross-skeleton animation retargeting.
+
+### P7 (Hard) — Clothing Separation Assessment & External Skin / Outfit Loading
+- **Mesh & Material Separation Assessment (Verified in Pulled Assets):**
+  - **AKE (`.glb`):** **High separation.** Materials are cleanly split (e.g., `M_actor_ardelia_cloth_01..05`, `_fur_01/02`, `_hair_01/02/t_01`, `_face_01`, `_body_01`, `_iris_01`), making material/part toggling, recoloring, and texture/part overrides straightforward.
+  - **Mongil (`.gltf`):** **High separation.** Materials are cleanly split (`*_Cloth_MI`, `*_Tights_MI`, `*_Hair_MI`, `*_BangsHair_MI`, `*_Body_MI3`, `*_Face_MI3`).
+  - **WuWa / NTE (`.pmx`):** **Moderate separation.** PMX material groups separate hair, face, eyes, and outfit layers, but base body geometry underneath clothing is often culled in-game—meaning full outfit swaps usually require loading a complete external skin `.pmx`/`.glb` rather than simply hiding a jacket/skirt mesh.
+- **Goal:** Inspect separable parts in-viewer and support loading external community skins/outfits cleanly.
+- **Deliverables:**
+  - Add a **Material / Sub-Mesh Inspector** panel to toggle visibility and inspect texture slots per material (assessing outfit separability per character).
+  - Add an **"Import External Skin / Variant"** flow that packages external `.pmx`/`.glb` models or texture-override packs into `assets/variants/<game>/<slug>/<variant_id>/`, leveraging the existing `variants-index.json` + SSE `__watch` hot-reload in `vite.config.ts`.
+  - Defer true cross-mesh clothing kitbashing/refitting to `gacha-model-editor` (Blender pipeline, see [OUTFIT_MODDING_AND_BLENDER_MCP.md](docs/OUTFIT_MODDING_AND_BLENDER_MCP.md) for WWMI/NEMI repo landscape, un-culled base-body sourcing, hybrid head/body grafting, and Blender MCP model selection).
+- **Recommended Model:** **`Gemini 4 Hydrogen`** for the Material Inspector UI, variant-import flow, and running parameterized Blender MCP scripts; **`Orchestrator (Neon)`** for runtime texture/material-override swapping and authoring the initial reusable `bpy` kitbashing scripts.
+
+### P8 (Hardest) — 3D Background Scenes, Environments, & Walking / Full Idle Mode
+- **Reference Inspiration:** `references/endfield-studio` already demonstrates self-contained stage `.glb` loading (`studioStage.ts` with custom wall ramp & floor SDF lines) and studio cyclorama gradients (`stageBackdrop.ts`), and `references/endfield-research-kit` includes 3D map/encounter scenes (`webui/src/features/map_recovery/scene3d.js`).
+- **Goal:** When not running in transparent desktop-pet overlay mode, give characters a dedicated 3D stage/room environment where they can walk around or play full multi-clip idle scenes.
+- **Deliverables:**
+  - Add **Scene / Environment Mode** alongside Dark / Light / Transparent backdrops, loading `.glb` stage environments (`assets/scenes/<scene_id>/stage.glb`) with matched lighting, shadows, and floor bounds.
+  - Add **Autonomous Walking & Full Idle Scene Mode**: let the character play full idle sequences, wander between waypoints on the stage floor (using pulled `walk` clips from P6 or procedural locomotion + smooth turn-toward-target), and pause to react when clicked.
+- **Recommended Model:** **`Orchestrator (Neon)`** for stage `.glb` loading, floor bounds/physics integration, and waypoint locomotion state machine; **`Gemini 4 Hydrogen`** for adding extra stage presets and environment lighting adjustments.
