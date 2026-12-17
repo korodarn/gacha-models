@@ -740,10 +740,28 @@ export class GltfCharacterAdapter implements CharacterAdapter {
       }
 
       // Secondary spring physics for hair, coat, skirt, ribbon, and sleeve joints.
+      // Exclude face bones, mesh nodes, and the root/head ancestor chain so
+      // spring sway never tilts the character mesh away from modular faces.
+      const springExcluded = new Set<string>(faceBoneSet);
+      for (const m of meshes) {
+        if (m.name) springExcluded.add(m.name);
+      }
+      const bodyHeadForSpring = findNamedBone(container.transformNodes, [
+        "Head",
+        "Bip001_Head",
+        "head",
+      ]);
+      let anc = bodyHeadForSpring?.parent ?? null;
+      while (anc) {
+        if (anc.name) springExcluded.add(anc.name);
+        anc = anc.parent;
+      }
+      if (bodyHeadForSpring?.name) springExcluded.add(bodyHeadForSpring.name);
+
       const springPhysics = new GltfSpringPhysics(
         rootNode,
         container.transformNodes,
-        faceBoneSet
+        springExcluded
       );
 
       // Apply additive reactions/look-at, facial rig, and spring physics AFTER Babylon's

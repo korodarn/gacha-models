@@ -155,7 +155,11 @@ export type BridgeBodyPartId =
   | "hair"
   | "torso"
   | "hand_l"
-  | "hand_r";
+  | "hand_r"
+  | "leg_l"
+  | "leg_r"
+  | "foot_l"
+  | "foot_r";
 
 export type BridgeInteractionEventType =
   | "on_part_clicked"
@@ -181,7 +185,9 @@ export type ViewportRpcMethod =
   | "move_character"
   | "set_camera"
   | "get_viewer_state"
-  | "capture_frame";
+  | "capture_frame"
+  | "get_rig_diagnostics"
+  | "set_character_rotation";
 
 export interface LoadCharacterParams {
   characterId: string;
@@ -361,6 +367,62 @@ export interface ViewerStateResult {
     wireframe: boolean;
     controlsVisible: boolean;
   };
+}
+
+export interface SetCharacterRotationParams {
+  xDeg?: number;
+  yDeg?: number;
+  zDeg?: number;
+  hitboxesVisible?: boolean;
+  physicsEnabled?: boolean;
+}
+
+export interface SetCharacterRotationResult {
+  rotationDeg: { x: number; y: number; z: number };
+  hitboxesVisible: boolean;
+}
+
+export interface RigHitboxDiagnostic {
+  part: BridgeBodyPartId;
+  boneName: string;
+  worldCenter: { x: number; y: number; z: number };
+  worldSize: { x: number; y: number; z: number };
+}
+
+export interface RigMeshDiagnostic {
+  name: string;
+  vertexCount: number;
+  worldCenter: { x: number; y: number; z: number };
+  worldExtent: { x: number; y: number; z: number };
+  parentName: string | null;
+  skeletonName: string | null;
+  hasMorphTargets: boolean;
+}
+
+export interface RigDiagnosticsResult {
+  loaded: boolean;
+  characterId: string | null;
+  name: string | null;
+  format: string | null;
+  boneCount: number;
+  meshCount: number;
+  rootPosition: { x: number; y: number; z: number };
+  rootRotationDeg: { x: number; y: number; z: number };
+  scale: number;
+  bounds: {
+    min: { x: number; y: number; z: number };
+    max: { x: number; y: number; z: number };
+    center: { x: number; y: number; z: number };
+    height: number;
+  } | null;
+  headBoneName: string | null;
+  headBoneWorldPos: { x: number; y: number; z: number } | null;
+  hitboxes: {
+    bound: RigHitboxDiagnostic[];
+    missing: BridgeBodyPartId[];
+  };
+  meshes: RigMeshDiagnostic[];
+  sampleBoneNames: string[];
 }
 
 export interface BridgeHelloMessage {

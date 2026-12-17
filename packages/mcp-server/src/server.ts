@@ -18,7 +18,9 @@ import {
   type LoadCharacterResult,
   type MoveCharacterResult,
   type PlayAnimationResult,
+  type RigDiagnosticsResult,
   type SetCameraResult,
+  type SetCharacterRotationResult,
   type SetExpressionResult,
   type SetSpeakingStateParams,
   type SetSpeakingStateResult,
@@ -601,6 +603,68 @@ export function createGachaMcpServer(options: {
             },
           ],
         };
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_rig_diagnostics",
+    {
+      title: "Get Rig & Hitbox Diagnostics",
+      description:
+        "Inspect bound/missing hitboxes, bone names, head bone world position, and per-mesh bounding centers/extents for the active character.",
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        await bridge.waitForViewport(5000);
+        const diag = await bridge.callViewport<RigDiagnosticsResult>(
+          "get_rig_diagnostics",
+          {}
+        );
+        return jsonResult(diag);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "set_character_rotation",
+    {
+      title: "Set Character Rotation",
+      description:
+        "Set the active character's root Euler rotation in degrees and optionally toggle debug hitboxes or physics.",
+      inputSchema: {
+        x_deg: z.number().optional().describe("X rotation in degrees."),
+        y_deg: z.number().optional().describe("Y rotation in degrees."),
+        z_deg: z.number().optional().describe("Z rotation in degrees."),
+        hitboxes_visible: z
+          .boolean()
+          .optional()
+          .describe("Optionally show or hide debug hitbox wireframes."),
+        physics_enabled: z
+          .boolean()
+          .optional()
+          .describe("Optionally enable or disable physics."),
+      },
+    },
+    async (args) => {
+      try {
+        await bridge.waitForViewport(5000);
+        const res = await bridge.callViewport<SetCharacterRotationResult>(
+          "set_character_rotation",
+          {
+            xDeg: args.x_deg,
+            yDeg: args.y_deg,
+            zDeg: args.z_deg,
+            hitboxesVisible: args.hitboxes_visible,
+            physicsEnabled: args.physics_enabled,
+          }
+        );
+        return jsonResult(res);
       } catch (err) {
         return errorResult(err);
       }

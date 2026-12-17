@@ -11,10 +11,13 @@ import {
   type MoveCharacterResult,
   type PlayAnimationParams,
   type PlayAnimationResult,
+  type RigDiagnosticsResult,
   type RpcRequestMessage,
   type RpcResponseMessage,
   type SetCameraParams,
   type SetCameraResult,
+  type SetCharacterRotationParams,
+  type SetCharacterRotationResult,
   type SetExpressionParams,
   type SetExpressionResult,
   type SetSpeakingStateParams,
@@ -48,6 +51,10 @@ export interface ViewportRpcHandlers {
   set_camera: (params: SetCameraParams) => Promise<SetCameraResult>;
   get_viewer_state: (params: Record<string, never>) => Promise<ViewerStateResult>;
   capture_frame: (params: CaptureFrameParams) => Promise<CaptureFrameResult>;
+  get_rig_diagnostics: (params: Record<string, never>) => Promise<RigDiagnosticsResult>;
+  set_character_rotation: (
+    params: SetCharacterRotationParams
+  ) => Promise<SetCharacterRotationResult>;
 }
 
 const RECONNECT_DELAYS_MS = [1200, 2000, 3000, 4000] as const;
@@ -89,6 +96,7 @@ export class McpViewportBridge {
   private readonly _handlers: ViewportRpcHandlers;
   private readonly _getReadyPayload: () => Omit<ViewportReadyMessage, "type">;
   private readonly _onStatusChange: (status: McpBridgeStatus) => void;
+  private readonly _onError?: (message: string, details?: string) => void;
 
   private _socket: WebSocket | null = null;
   private _reconnectTimer: number | null = null;
@@ -103,12 +111,14 @@ export class McpViewportBridge {
     handlers: ViewportRpcHandlers;
     getReadyPayload: () => Omit<ViewportReadyMessage, "type">;
     onStatusChange: (status: McpBridgeStatus) => void;
+    onError?: (message: string, details?: string) => void;
     enabled?: boolean;
   }) {
     this._url = resolveMcpWebSocketUrl();
     this._handlers = options.handlers;
     this._getReadyPayload = options.getReadyPayload;
     this._onStatusChange = options.onStatusChange;
+    this._onError = options.onError;
     this._enabled = options.enabled ?? true;
     this._status = {
       state: this._enabled ? "connecting" : "disabled",
@@ -252,13 +262,15 @@ export class McpViewportBridge {
 
     let response: RpcResponseMessage;
     if (!handler) {
+      const msg = `Unsupported viewport RPC method: ${req.method}`;
+      this._onError?.(msg);
       response = {
         type: "rpc_response",
         id: req.id,
         ok: false,
         error: {
           code: "METHOD_NOT_FOUND",
-          message: `Unsupported viewport RPC method: ${req.method}`,
+          message: msg,
         },
       };
     } else {
@@ -271,13 +283,16 @@ export class McpViewportBridge {
           result,
         };
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const stack = err instanceof Error ? err.stack : undefined;
+        this._onError?.(`MCP RPC ${req.method} failed: ${msg}`, stack);
         response = {
           type: "rpc_response",
           id: req.id,
           ok: false,
           error: {
             code: "RPC_EXECUTION_ERROR",
-            message: err instanceof Error ? err.message : String(err),
+            message: msg,
           },
         };
       }

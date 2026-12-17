@@ -65,12 +65,17 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
       "Bip001_Spine2",
       "Bip001_Spine1",
       "Bip001_Spine",
+      "Bip001 Spine2",
+      "Bip001 Spine1",
+      "Bip001 Spine",
       "mixamorig:Spine2",
       "mixamorig:Spine1",
+      "Bip001_Pelvis",
+      "腰",
     ],
-    shape: "box",
-    size: [2.5, 3.6, 1.85],
-    localOffset: [0, 0.1, 0],
+    shape: "sphere",
+    size: [2.8, 3.6, 2.8],
+    localOffset: [0, 0, 0],
     debugColor: [0.35, 0.95, 0.65],
   },
   {
@@ -111,6 +116,88 @@ const HITBOX_SPECS: readonly HitboxSpec[] = [
     localOffset: [0, 0, 0],
     debugColor: [1.0, 0.62, 0.28],
   },
+  {
+    part: "leg_l",
+    boneCandidates: [
+      "左ひざ",
+      "左足",
+      "LeftLowerLeg",
+      "leftLowerLeg",
+      "LeftLeg",
+      "leftLeg",
+      "l-calf",
+      "l-thigh",
+      "Bip001_L_Calf",
+      "Bip001_L_Thigh",
+      "calf_l",
+      "thigh_l",
+      "mixamorig:LeftLeg",
+      "mixamorig:LeftUpLeg",
+      "Bip001 L Calf",
+    ],
+    shape: "box",
+    size: [1.8, 3.2, 1.8],
+    localOffset: [0, -0.3, 0],
+    debugColor: [0.45, 0.72, 1.0],
+  },
+  {
+    part: "leg_r",
+    boneCandidates: [
+      "右ひざ",
+      "右足",
+      "RightLowerLeg",
+      "rightLowerLeg",
+      "RightLeg",
+      "rightLeg",
+      "r-calf",
+      "r-thigh",
+      "Bip001_R_Calf",
+      "Bip001_R_Thigh",
+      "calf_r",
+      "thigh_r",
+      "mixamorig:RightLeg",
+      "mixamorig:RightUpLeg",
+      "Bip001 R Calf",
+    ],
+    shape: "box",
+    size: [1.8, 3.2, 1.8],
+    localOffset: [0, -0.3, 0],
+    debugColor: [0.35, 0.58, 0.95],
+  },
+  {
+    part: "foot_l",
+    boneCandidates: [
+      "左足首",
+      "LeftFoot",
+      "leftFoot",
+      "foot_l",
+      "l-foot",
+      "Bip001_L_Foot",
+      "mixamorig:LeftFoot",
+      "Bip001 L Foot",
+    ],
+    shape: "sphere",
+    size: [1.35, 1.0, 1.65],
+    localOffset: [0, -0.25, -0.25],
+    debugColor: [0.95, 0.45, 0.85],
+  },
+  {
+    part: "foot_r",
+    boneCandidates: [
+      "右足首",
+      "RightFoot",
+      "rightFoot",
+      "foot_r",
+      "r-foot",
+      "Bip001_R_Foot",
+      "mixamorig:RightFoot",
+      "Bip001 R Foot",
+    ],
+    shape: "sphere",
+    size: [1.35, 1.0, 1.65],
+    localOffset: [0, -0.25, -0.25],
+    debugColor: [0.85, 0.35, 0.78],
+  },
 ];
 
 interface BoundHitbox {
@@ -129,8 +216,9 @@ export interface HitboxPickResult {
 
 /**
  * Manages bone-attached invisible semantic hitbox colliders for body parts
- * (`head`, `face`, `hair`, `torso`, `hand_l`, `hand_r`), queried via a
- * dedicated picking predicate so character meshes can remain unpickable.
+ * (`head`, `face`, `hair`, `torso`, `hand_l`, `hand_r`, `leg_l`, `leg_r`,
+ * `foot_l`, `foot_r`), queried via a dedicated picking predicate so character
+ * meshes can remain unpickable.
  */
 export class HitboxManager {
   private readonly _scene: Scene;
@@ -274,6 +362,44 @@ export class HitboxManager {
       worldPoint: hit.pickedPoint.clone(),
       distance: hit.distance,
     };
+  }
+
+  public getDiagnostics(): {
+    bound: Array<{
+      part: BodyPartId;
+      boneName: string;
+      worldCenter: { x: number; y: number; z: number };
+      worldSize: { x: number; y: number; z: number };
+    }>;
+    missing: BodyPartId[];
+  } {
+    this.updateTransforms();
+    const boundParts = new Set<BodyPartId>();
+    const bound = this._hitboxes.map((hb) => {
+      boundParts.add(hb.spec.part);
+      hb.mesh.computeWorldMatrix(true);
+      const bi = hb.mesh.getBoundingInfo().boundingBox;
+      const center = bi.centerWorld;
+      const ext = bi.extendSizeWorld;
+      return {
+        part: hb.spec.part,
+        boneName: hb.bone.name,
+        worldCenter: {
+          x: Number(center.x.toFixed(4)),
+          y: Number(center.y.toFixed(4)),
+          z: Number(center.z.toFixed(4)),
+        },
+        worldSize: {
+          x: Number((ext.x * 2).toFixed(4)),
+          y: Number((ext.y * 2).toFixed(4)),
+          z: Number((ext.z * 2).toFixed(4)),
+        },
+      };
+    });
+    const missing = HITBOX_SPECS.map((s) => s.part).filter(
+      (part) => !boundParts.has(part)
+    );
+    return { bound, missing };
   }
 
   public detach(): void {

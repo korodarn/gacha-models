@@ -19,6 +19,7 @@
     "mcp:build": "tsc -p packages/mcp-server/tsconfig.json",
     "mcp:start": "node packages/mcp-server/dist/index.js",
     "mcp:test": "node scripts/test-mcp.ts",
+    "verify:char": "node scripts/verify-character.ts",
     "test": "node --test scripts/test-catalog.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

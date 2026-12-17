@@ -1,0 +1,165 @@
+{
+  "characterId": "mongil:isabella",
+  "name": "Isabella",
+  "format": "GLTF",
+  "boneCount": 206,
+  "meshCount": 13,
+  "headBoneName": "Bip001-Head",
+  "boundHitboxes": [
+    {
+      "part": "head",
+      "boneName": "Bip001-Head",
+      "worldSize": {
+        "x": 1.85,
+        "y": 1.85,
+        "z": 1.45
+      }
+    },
+    {
+      "part": "face",
+      "boneName": "Bip001-Head",
+      "worldSize": {
+        "x": 1.45,
+        "y": 1.15,
+        "z": 1.45
+      }
+    },
+    {
+      "part": "hair",
+      "boneName": "Bip001-Head",
+      "worldSize": {
+        "x": 2.25,
+        "y": 1.55,
+        "z": 2.2
+      }
+    },
+    {
+      "part": "torso",
+      "boneName": "Bip001-Spine2",
+      "worldSize": {
+        "x": 2.8,
+        "y": 2.8029,
+        "z": 3.6022
+      }
+    },
+    {
+      "part": "hand_l",
+      "boneName": "Bip001-L-Hand",
+      "worldSize": {
+        "x": 1.8263,
+        "y": 2.1095,
+        "z": 1.7779
+      }
+    },
+    {
+      "part": "hand_r",
+      "boneName": "Bip001-R-Hand",
+      "worldSize": {
+        "x": 1.8263,
+        "y": 2.1095,
+        "z": 1.7779
+      }
+    },
+    {
+      "part": "leg_l",
+      "boneName": "Bip001-L-Calf",
+      "worldSize": {
+        "x": 1.8691,
+        "y": 1.9655,
+        "z": 3.2588
+      }
+    },
+    {
+      "part": "leg_r",
+      "boneName": "Bip001-R-Calf",
+      "worldSize": {
+        "x": 1.8691,
+        "y": 1.9655,
+        "z": 3.2588
+      }
+    },
+    {
+      "part": "foot_l",
+      "boneName": "Bip001-L-Foot",
+      "worldSize": {
+        "x": 1.379,
+        "y": 1.65,
+        "z": 1.0395
+      }
+    },
+    {
+      "part": "foot_r",
+      "boneName": "Bip001-R-Foot",
+      "worldSize": {
+        "x": 1.379,
+        "y": 1.65,
+        "z": 1.0395
+      }
+    }
+  ],
+  "missingHitboxes": [],
+  "meshDrift": {
+    "Isabella_primitive0": 0,
+    "Isabella_primitive1": 0,
+    "Isabella_primitive2": 0,
+    "Isabella_primitive3": 0,
+    "Isabella_primitive4": 0,
+    "Isabella_primitive5": 0,
+    "Isabella_primitive6": 0,
+    "Isabella_Face_primitive0": 0.0182,
+    "Isabella_Face_primitive1": 0.0182,
+    "Isabella_Face_primitive2": 0.0182,
+    "Isabella_Face_primitive3": 0.0182,
+    "Isabella_Face_primitive4": 0.0183,
+    "Isabella_Face_primitive5": 0.0183
+  },
+  "sampleBoneNames": [
+    "Root",
+    "Bip001",
+    "Bip001-Pelvis",
+    "Bip001-Spine",
+    "Bip001-Spine1",
+    "Bip001-Spine2",
+    "Bip001-Neck",
+    "Bip001-Head",
+    "Bone_B_Hair",
+    "Bone_HairAcc",
+    "Bone_B_Hair_01",
+    "Bone_B_Hair_02",
+    "Bone_FL_Hair_09",
+    "Bone_FL_Hair_10",
+    "Bone_FL_Hair_11",
+    "Bone_FL_Hair_01",
+    "Bone_FL_Hair_01_3",
+    "Bone_FL_Hair_02",
+    "Bone_FL_Hair_03",
+    "Bone_FL_Hair_04",
+    "Bone_F_Hair_01",
+    "Bone_F_Hair_02",
+    "Bone_F_Hair_03",
+    "Bone_F_Hair_02_3",
+    "Bone_F_Hair_02_1",
+    "Bone_F_Hair_02_2",
+    "Bone_F_Hair_02_4",
+    "Bone_FR_Hair_01",
+    "Bone_R_Hair_A_01",
+    "Bone_R_Hair_A_02",
+    "Bone_R_Hair_A_02_1",
+    "Bone_R_Hair_B_01",
+    "Bone_R_Hair_B_02",
+    "Bone_R_Hair_C_02_1",
+    "Bone_R_Hair_C_03_1",
+    "Bone_R_Hair_C_04_1",
+    "Bone_R_Hair_B_03",
+    "Bone_R_Hair_B_04",
+    "Bone_R_Hair_B_03_1",
+    "Bone_R_Hair_B_03_2"
+  ],
+  "contactSheetPath": "/home/korodarn/Projects/gacha-models/logs/verify/mongil_isabella/contact-sheet.png",
+  "framePaths": [
+    "/home/korodarn/Projects/gacha-models/logs/verify/mongil_isabella/angle-0.png",
+    "/home/korodarn/Projects/gacha-models/logs/verify/mongil_isabella/angle-90.png",
+    "/home/korodarn/Projects/gacha-models/logs/verify/mongil_isabella/angle-180.png",
+    "/home/korodarn/Projects/gacha-models/logs/verify/mongil_isabella/angle-270.png"
+  ]
+}

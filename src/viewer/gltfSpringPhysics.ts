@@ -2,10 +2,10 @@ import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 
 const SECONDARY_BONE_RE =
-  /hair|skirt|cloth|coat|strap|ribbon|braid|ear|tail|cape|sleeve|bow|scarf|tie|bell|pendant|yifu|piaodai|pifeng|xiong|bust|breast|mune|boob|oppai|spring_/i;
-const BUST_BONE_RE = /xiong|bust|breast|mune|boob|oppai/i;
+  /(?:^|[^a-z])(?:hair|skirt|cloth|coat|strap|ribbon|braid|ear|tail|cape|sleeve|bow|scarf|tie|bell|pendant|yifu|piaodai|pifeng|xiong|bust|breast|mune|boob|oppai)(?:[^a-z]|$)|spring_/i;
+const BUST_BONE_RE = /(?:^|[^a-z])(?:xiong|bust|breast|mune|boob|oppai)(?:[^a-z]|$)/i;
 const EXCLUDE_BONE_RE =
-  /^(?:bip001_|face|eye|lip|brow|nose|tooth|jaw|tongue|head|neck|spine|pelvis|root|s_actor_)/i;
+  /^(?:bip001[-_]|face|eye|lip|brow|nose|tooth|jaw|tongue|head|neck|spine|pelvis|root|s_actor_)/i;
 
 interface SpringBoneItem {
   node: TransformNode;

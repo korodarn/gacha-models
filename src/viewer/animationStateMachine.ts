@@ -4,7 +4,13 @@ import type { Camera } from "@babylonjs/core/Cameras/camera";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 
-import { findNamedBone } from "./boneMatcher";
+import {
+  type BoneAxisFrame,
+  type CanonicalBoneRole,
+  charEulerToLocalQuat,
+  computeBoneAxisFrame,
+  resolveCanonicalBones,
+} from "./boneMatcher";
 import { resolvePresetMorphWeights } from "./expressions";
 import {
   LipSyncController,
@@ -19,6 +25,7 @@ import type {
   CharacterRigBone,
   CharacterRigModel,
   ExpressionPresetId,
+  StandingPoseId,
 } from "./types";
 
 export type ReactionKind =
@@ -27,6 +34,8 @@ export type ReactionKind =
   | "torso_poke"
   | "wave_l"
   | "wave_r"
+  | "kick_l"
+  | "kick_r"
   | "nod"
   | "shake_head";
 
@@ -50,21 +59,6 @@ interface ExpressionTransition {
   onApply?: (weights: Map<string, number>) => void;
 }
 
-const CONTROLLED_BONE_CANDIDATES: Record<string, readonly string[]> = {
-  上半身: ["上半身", "spine", "Spine", "spine1", "Bip001_Spine", "Bip001_Spine1", "spine_01", "mixamorig:Spine"],
-  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "spine2", "Bip001_Spine2", "spine_02", "spine_03", "mixamorig:Spine2"],
-  首: ["首", "neck", "Neck", "Bip001_Neck", "neck_01", "mixamorig:Neck"],
-  頭: ["頭", "head", "Head", "Bip001_Head", "face_Head", "head_01", "Bip001 Head", "mixamorig:Head"],
-  左肩: ["左肩", "leftShoulder", "LeftShoulder", "l-clavicle", "Bip001_L_Clavicle", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
-  右肩: ["右肩", "rightShoulder", "RightShoulder", "r-clavicle", "Bip001_R_Clavicle", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
-  左目: ["左目", "eye_l", "Eye_L", "LeftEye", "leftEye", "eye.L"],
-  右目: ["右目", "eye_r", "Eye_R", "RightEye", "rightEye", "eye.R"],
-  左腕: ["左腕", "leftUpperArm", "LeftUpperArm", "l-upperarm", "Bip001_L_UpperArm", "upperarm_l", "mixamorig:LeftArm"],
-  左ひじ: ["左ひじ", "leftLowerArm", "LeftLowerArm", "l-forearm", "Bip001_L_Forearm", "lowerarm_l", "mixamorig:LeftForeArm"],
-  右腕: ["右腕", "rightUpperArm", "RightUpperArm", "r-upperarm", "Bip001_R_UpperArm", "upperarm_r", "mixamorig:RightArm"],
-  右ひじ: ["右ひじ", "rightLowerArm", "RightLowerArm", "r-forearm", "Bip001_R_Forearm", "lowerarm_r", "mixamorig:RightForeArm"],
-};
-
 function smoothstep01(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   return c * c * (3 - 2 * c);
@@ -83,11 +77,14 @@ export class AnimationStateMachine {
 
   private _model: CharacterRigModel | null = null;
   private _availableMorphs: string[] = [];
-  private _bones = new Map<string, CharacterRigBone>();
-  private _blendedBones = new Map<string, Quaternion>();
+  private _bones = new Map<CanonicalBoneRole, CharacterRigBone>();
+  private _axisFrames = new Map<CanonicalBoneRole, BoneAxisFrame>();
+  private _blendedBones = new Map<CanonicalBoneRole, Quaternion>();
   private _reactionMorphOwned = new Set<string>();
 
   private _state: AnimationState = "idle";
+  private _standingPose: StandingPoseId = "stand_neutral";
+  private _standingPoseTimeSec = 0;
   private _reaction: ActiveReaction | null = null;
   private _expressionTransition: ExpressionTransition | null = null;
   private _speakingTimeSec = 0;
@@ -113,6 +110,16 @@ export class AnimationStateMachine {
 
   public get activeReaction(): string | null {
     return this._reaction?.kind ?? null;
+  }
+
+  public get standingPose(): StandingPoseId {
+    return this._standingPose;
+  }
+
+  public setStandingPose(pose: StandingPoseId): void {
+    if (this._standingPose === pose) return;
+    this._standingPose = pose;
+    this._standingPoseTimeSec = 0;
   }
 
   public get speakingSimulated(): boolean {
@@ -160,6 +167,7 @@ export class AnimationStateMachine {
     this._model = model;
     this._availableMorphs = [...availableMorphs];
     this._bones.clear();
+    this._axisFrames.clear();
     this._blendedBones.clear();
     this._reaction = null;
     this._reactionBlend = 0;
@@ -171,17 +179,11 @@ export class AnimationStateMachine {
 
     if (!model) return;
 
-    for (const [canonicalName, candidates] of Object.entries(CONTROLLED_BONE_CANDIDATES)) {
-      const found = findNamedBone(model.runtimeBones, candidates);
-      if (found) {
-        this._bones.set(canonicalName, found);
-        this._blendedBones.set(canonicalName, Quaternion.Identity());
-        // Also index by the actual bone name if different (used by LookAtController).
-        if (found.name !== canonicalName && !this._bones.has(found.name)) {
-          this._bones.set(found.name, found);
-          this._blendedBones.set(found.name, Quaternion.Identity());
-        }
-      }
+    const resolved = resolveCanonicalBones(model.runtimeBones);
+    for (const [role, bone] of resolved) {
+      this._bones.set(role, bone);
+      this._axisFrames.set(role, computeBoneAxisFrame(bone));
+      this._blendedBones.set(role, Quaternion.Identity());
     }
   }
 
@@ -203,6 +205,14 @@ export class AnimationStateMachine {
       case "hand_r":
         this.triggerReaction("wave_r", 1.5);
         return "wave_r";
+      case "leg_l":
+      case "foot_l":
+        this.triggerReaction("kick_l", 1.25);
+        return "kick_l";
+      case "leg_r":
+      case "foot_r":
+        this.triggerReaction("kick_r", 1.25);
+        return "kick_r";
       case "torso":
       default:
         this.triggerReaction("torso_poke", 1.2);
@@ -223,6 +233,7 @@ export class AnimationStateMachine {
     let preset: ExpressionPresetId | null = "happy";
     if (kind === "face_poke") preset = "surprised";
     else if (kind === "torso_poke") preset = "shy";
+    else if (kind === "kick_l" || kind === "kick_r") preset = "angry";
     else if (kind === "nod" || kind === "shake_head") preset = null;
 
     if (preset) {
@@ -389,7 +400,8 @@ export class AnimationStateMachine {
       : Math.max(0.35, 1 - this._reactionBlend * 0.45);
     const lookPose = this._lookAt.computePose(dt, scene, camera, lookStrength);
 
-    // 3. Reaction & speaking poses
+    // 3. Standing pose, reaction, & speaking poses
+    const standingPose = this._computeStandingPose(dt, hasCustomMotion);
     const reactionPose = this._computeReactionPose();
     const speakingPose = this._computeSpeakingPose(dt, hasCustomMotion);
 
@@ -398,20 +410,25 @@ export class AnimationStateMachine {
       const blendAlpha = 1 - Math.exp(-14 * dt);
       const identity = Quaternion.Identity();
 
-      for (const [boneName, bone] of this._bones) {
+      for (const [role, bone] of this._bones) {
         let targetQuat = identity.clone();
 
-        const idleQ = idlePose?.get(boneName as never);
+        const idleQ = idlePose?.get(role as never);
         if (idleQ) {
           targetQuat = targetQuat.multiply(idleQ);
         }
 
-        const lookQ = lookPose.get(boneName);
+        const standQ = standingPose.get(role);
+        if (standQ) {
+          targetQuat = targetQuat.multiply(standQ);
+        }
+
+        const lookQ = lookPose.get(bone.name);
         if (lookQ) {
           targetQuat = targetQuat.multiply(lookQ);
         }
 
-        const reactQ = reactionPose.get(boneName);
+        const reactQ = reactionPose.get(role);
         if (reactQ && this._reactionBlend > 0.005) {
           const weightedReact = Quaternion.Slerp(
             identity,
@@ -421,7 +438,7 @@ export class AnimationStateMachine {
           targetQuat = targetQuat.multiply(weightedReact);
         }
 
-        const speakQ = speakingPose.get(boneName);
+        const speakQ = speakingPose.get(role);
         if (speakQ && this._speakingBlend > 0.005) {
           const weightedSpeak = Quaternion.Slerp(
             identity,
@@ -439,9 +456,9 @@ export class AnimationStateMachine {
           );
         }
 
-        const prev = this._blendedBones.get(boneName) ?? identity;
+        const prev = this._blendedBones.get(role) ?? identity;
         const next = Quaternion.Slerp(prev, targetQuat, blendAlpha);
-        this._blendedBones.set(boneName, next);
+        this._blendedBones.set(role, next);
 
         if (!hasCustomMotion) {
           bone.linkedBone.setRotationQuaternion(next, Space.LOCAL);
@@ -505,56 +522,155 @@ export class AnimationStateMachine {
     }
   }
 
-  private _computeReactionPose(): Map<string, Quaternion> {
-    const out = new Map<string, Quaternion>();
+  private _poseRot(
+    role: CanonicalBoneRole,
+    yawRad: number,
+    pitchRad: number,
+    rollRad: number
+  ): Quaternion {
+    return charEulerToLocalQuat(
+      this._axisFrames.get(role),
+      yawRad,
+      pitchRad,
+      rollRad
+    );
+  }
+
+  private _computeStandingPose(
+    dt: number,
+    hasCustomMotion: boolean
+  ): Map<CanonicalBoneRole, Quaternion> {
+    const out = new Map<CanonicalBoneRole, Quaternion>();
+    if (hasCustomMotion || this._standingPose === "stand_neutral") {
+      return out;
+    }
+
+    this._standingPoseTimeSec += dt;
+    const t = this._standingPoseTimeSec;
+
+    switch (this._standingPose) {
+      case "arms_relaxed": {
+        out.set("upper_arm_l", this._poseRot("upper_arm_l", 0, 0.04, -0.18));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", 0, 0.04, 0.18));
+        out.set("forearm_l", this._poseRot("forearm_l", 0, 0.18, 0.04));
+        out.set("forearm_r", this._poseRot("forearm_r", 0, 0.18, -0.04));
+        break;
+      }
+      case "arms_crossed": {
+        out.set("shoulder_l", this._poseRot("shoulder_l", 0.08, 0, -0.05));
+        out.set("shoulder_r", this._poseRot("shoulder_r", -0.08, 0, 0.05));
+        out.set("upper_arm_l", this._poseRot("upper_arm_l", -0.45, 0.55, 0.25));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", 0.45, 0.55, -0.25));
+        out.set("forearm_l", this._poseRot("forearm_l", -1.15, 0.65, 0.15));
+        out.set("forearm_r", this._poseRot("forearm_r", 1.15, 0.65, -0.15));
+        break;
+      }
+      case "hand_on_hip": {
+        out.set("spine_upper", this._poseRot("spine_upper", 0.04, 0, -0.04));
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0, -0.08));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", 0.12, -0.15, -0.52));
+        out.set("forearm_r", this._poseRot("forearm_r", 0.95, 0.45, 0.35));
+        out.set("upper_arm_l", this._poseRot("upper_arm_l", 0, 0.05, -0.14));
+        break;
+      }
+      case "wave_l": {
+        const wave = Math.sin(t * 5.2) * 0.24;
+        out.set("head", this._poseRot("head", 0.06, -0.03, -0.06));
+        out.set("shoulder_l", this._poseRot("shoulder_l", 0, 0, 0.14));
+        out.set("upper_arm_l", this._poseRot("upper_arm_l", 0, 0.25, 1.05));
+        out.set("forearm_l", this._poseRot("forearm_l", 0, 0.45, 0.65 + wave));
+        break;
+      }
+      case "wave_r": {
+        const wave = Math.sin(t * 5.2) * 0.24;
+        out.set("head", this._poseRot("head", -0.06, -0.03, 0.06));
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0, -0.14));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", 0, 0.25, -1.05));
+        out.set("forearm_r", this._poseRot("forearm_r", 0, 0.45, -0.65 - wave));
+        break;
+      }
+      case "wave_overhead": {
+        const wave = Math.sin(t * 5.5) * 0.22;
+        out.set("spine_upper", this._poseRot("spine_upper", 0, -0.04, -0.04));
+        out.set("head", this._poseRot("head", -0.05, -0.06, 0.06));
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0, -0.22));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", 0, 0.2, -1.95));
+        out.set("forearm_r", this._poseRot("forearm_r", 0, 0.15, -0.25 + wave));
+        break;
+      }
+    }
+
+    return out;
+  }
+
+  private _computeReactionPose(): Map<CanonicalBoneRole, Quaternion> {
+    const out = new Map<CanonicalBoneRole, Quaternion>();
     if (!this._reaction) return out;
 
     const t = this._reaction.elapsedSec;
     switch (this._reaction.kind) {
       case "headpat": {
         const nod = Math.sin(t * 7.5) * 0.05;
-        out.set("首", Quaternion.RotationYawPitchRoll(0, -0.06 + nod * 0.4, 0.09));
-        out.set("頭", Quaternion.RotationYawPitchRoll(0.04, -0.09 + nod, 0.14));
-        out.set("左肩", Quaternion.RotationYawPitchRoll(0, 0, -0.04));
-        out.set("右肩", Quaternion.RotationYawPitchRoll(0, 0, 0.04));
+        out.set("neck", this._poseRot("neck", 0, -0.06 + nod * 0.4, 0.09));
+        out.set("head", this._poseRot("head", 0.04, -0.09 + nod, 0.14));
+        out.set("shoulder_l", this._poseRot("shoulder_l", 0, 0, -0.04));
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0, 0.04));
         break;
       }
       case "face_poke": {
-        out.set("首", Quaternion.RotationYawPitchRoll(0.05, 0.07, -0.06));
-        out.set("頭", Quaternion.RotationYawPitchRoll(0.08, 0.1, -0.1));
+        out.set("neck", this._poseRot("neck", 0.05, 0.07, -0.06));
+        out.set("head", this._poseRot("head", 0.08, 0.1, -0.1));
         break;
       }
       case "torso_poke": {
-        out.set("上半身", Quaternion.RotationYawPitchRoll(0.05, 0.04, -0.03));
-        out.set("頭", Quaternion.RotationYawPitchRoll(-0.04, -0.05, 0.07));
+        out.set("spine_lower", this._poseRot("spine_lower", 0.05, 0.04, -0.03));
+        out.set("head", this._poseRot("head", -0.04, -0.05, 0.07));
         break;
       }
       case "wave_l": {
         const wave = Math.sin(t * 8.0) * 0.24;
-        out.set("頭", Quaternion.RotationYawPitchRoll(0.08, -0.04, -0.08));
-        out.set("左肩", Quaternion.RotationYawPitchRoll(0, 0, 0.14));
-        out.set("左腕", Quaternion.RotationYawPitchRoll(0, -0.25, 0.55));
-        out.set("左ひじ", Quaternion.RotationYawPitchRoll(0, -0.45, 0.35 + wave));
+        out.set("head", this._poseRot("head", 0.08, -0.04, -0.08));
+        out.set("shoulder_l", this._poseRot("shoulder_l", 0, 0, 0.14));
+        out.set("upper_arm_l", this._poseRot("upper_arm_l", 0, 0.25, 1.05));
+        out.set("forearm_l", this._poseRot("forearm_l", 0, 0.45, 0.65 + wave));
         break;
       }
       case "wave_r": {
         const wave = Math.sin(t * 8.0) * 0.24;
-        out.set("頭", Quaternion.RotationYawPitchRoll(-0.08, -0.04, 0.08));
-        out.set("右肩", Quaternion.RotationYawPitchRoll(0, 0, -0.14));
-        out.set("右腕", Quaternion.RotationYawPitchRoll(0, -0.25, -0.55));
-        out.set("右ひじ", Quaternion.RotationYawPitchRoll(0, -0.45, -0.35 - wave));
+        out.set("head", this._poseRot("head", -0.08, -0.04, 0.08));
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0, -0.14));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", 0, 0.25, -1.05));
+        out.set("forearm_r", this._poseRot("forearm_r", 0, 0.45, -0.65 - wave));
+        break;
+      }
+      case "kick_l": {
+        const kick = Math.max(0, Math.sin(t * 6.5));
+        out.set("spine_lower", this._poseRot("spine_lower", 0.06, -0.06 * kick, -0.05 * kick));
+        out.set("head", this._poseRot("head", -0.08, 0.05, 0.06));
+        out.set("thigh_l", this._poseRot("thigh_l", 0, 0.58 * kick, 0.08 * kick));
+        out.set("calf_l", this._poseRot("calf_l", 0, -0.35 * kick, 0));
+        out.set("foot_l", this._poseRot("foot_l", 0, -0.25 * kick, 0));
+        break;
+      }
+      case "kick_r": {
+        const kick = Math.max(0, Math.sin(t * 6.5));
+        out.set("spine_lower", this._poseRot("spine_lower", -0.06, -0.06 * kick, 0.05 * kick));
+        out.set("head", this._poseRot("head", 0.08, 0.05, -0.06));
+        out.set("thigh_r", this._poseRot("thigh_r", 0, 0.58 * kick, -0.08 * kick));
+        out.set("calf_r", this._poseRot("calf_r", 0, -0.35 * kick, 0));
+        out.set("foot_r", this._poseRot("foot_r", 0, -0.25 * kick, 0));
         break;
       }
       case "nod": {
         const dip = Math.max(0, Math.sin(t * 9.5)) * 0.14;
-        out.set("首", Quaternion.RotationYawPitchRoll(0, dip * 0.4, 0));
-        out.set("頭", Quaternion.RotationYawPitchRoll(0, dip, 0));
+        out.set("neck", this._poseRot("neck", 0, -dip * 0.4, 0));
+        out.set("head", this._poseRot("head", 0, -dip, 0));
         break;
       }
       case "shake_head": {
         const shake = Math.sin(t * 10.5) * 0.18;
-        out.set("首", Quaternion.RotationYawPitchRoll(shake * 0.35, 0, 0));
-        out.set("頭", Quaternion.RotationYawPitchRoll(shake, 0, shake * 0.08));
+        out.set("neck", this._poseRot("neck", shake * 0.35, 0, 0));
+        out.set("head", this._poseRot("head", shake, 0, shake * 0.08));
         break;
       }
     }
@@ -565,8 +681,8 @@ export class AnimationStateMachine {
   private _computeSpeakingPose(
     dt: number,
     hasCustomMotion: boolean
-  ): Map<string, Quaternion> {
-    const out = new Map<string, Quaternion>();
+  ): Map<CanonicalBoneRole, Quaternion> {
+    const out = new Map<CanonicalBoneRole, Quaternion>();
     if (!this._lipSync.isActive || hasCustomMotion || this._reaction) {
       return out;
     }
@@ -575,7 +691,7 @@ export class AnimationStateMachine {
     const motionScale = 0.35 + 0.65 * this._speakingAmplitude;
     const nod = Math.sin(this._speakingTimeSec * 4.2) * 0.025 * motionScale;
     const tilt = Math.sin(this._speakingTimeSec * 1.9) * 0.03 * motionScale;
-    out.set("頭", Quaternion.RotationYawPitchRoll(tilt, nod, tilt * 0.5));
+    out.set("head", this._poseRot("head", tilt, -nod, tilt * 0.5));
     return out;
   }
 

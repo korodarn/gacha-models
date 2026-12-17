@@ -24,6 +24,7 @@ import {
 } from "./extract-mongil.ts";
 import { discoverMongilCharacters } from "./pull-mongil.ts";
 import { convertPsaToGlb } from "./lib/psaToGlb.ts";
+import { parsePullListOutput } from "./lib/pullerMiddleware.ts";
 import {
   classifyAuxSlot,
   matchEntries,
@@ -433,4 +434,41 @@ test("convertPsaToGlb converts ActorX .psa chunks into a valid glTF 2.0 binary",
   assert.equal(doc.nodes[0].name, "Verna_Root");
   assert.equal(doc.animations[0].name, "Verna_N_Idle");
   assert.equal(doc.animations[0].channels.length, 2);
+});
+
+test("parsePullListOutput parses WuWa, NTE, AKE, and Mongil --list output", () => {
+  const wuwaOut = [
+    "[BASE] Yangyang               slug=yangyang                   Aero/Sword (.pmx)",
+    "[SKIN] Yangyang Xuanling      slug=yangyang-xuanling          Aero/Sword (.pmx)",
+    "",
+    "Total: 2 entries",
+  ].join("\n");
+  const wuwa = parsePullListOutput("wuwa", wuwaOut);
+  assert.equal(wuwa.length, 2);
+  assert.deepEqual(wuwa[0], {
+    id: "wuwa:yangyang",
+    slug: "yangyang",
+    name: "Yangyang",
+    isSkin: false,
+    meta: "Aero/Sword (.pmx)",
+    query: "yangyang",
+  });
+  assert.equal(wuwa[1].isSkin, true);
+
+  const akeOut = [
+    "Ardelia                slug=ardelia                  key=chr_0001_ardelia (Fire/Arts)",
+    "Total: 1 AKE operators (version 123)",
+  ].join("\n");
+  const ake = parsePullListOutput("ake", akeOut);
+  assert.equal(ake.length, 1);
+  assert.equal(ake[0].id, "ake:ardelia");
+  assert.equal(ake[0].meta, "chr_0001_ardelia (Fire/Arts)");
+
+  const mongilOut = [
+    "[BASE] Verna              slug=verna              tex=4   idles=2  portrait=yes",
+    "Total: 1 playable characters (4 pak/ucas/utoc archive files detected)",
+  ].join("\n");
+  const mongil = parsePullListOutput("mongil", mongilOut);
+  assert.equal(mongil.length, 1);
+  assert.equal(mongil[0].id, "mongil:verna");
 });

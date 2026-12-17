@@ -42,6 +42,7 @@ import { RigidBodyConstructionInfo } from "babylon-mmd/esm/Runtime/Optimized/Phy
 import { MmdWasmPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdWasmPhysics";
 import { MmdWasmPhysicsRuntimeImpl } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdWasmPhysicsRuntimeImpl";
 
+import type { RigDiagnosticsResult } from "../../packages/mcp-server/src/protocol";
 import type { CharacterCatalogEntry } from "../types/catalog";
 import { AnimationStateMachine, type ReactionKind } from "./animationStateMachine";
 import { findNamedBone } from "./boneMatcher";
@@ -66,6 +67,7 @@ import type {
   LoadedCharacterHandle,
   ModelStats,
   MotionPlaybackState,
+  StandingPoseId,
 } from "./types";
 import {
   createSharedUniformState,
@@ -555,6 +557,11 @@ export class ViewerEngine {
     this._emitCompanionState(true);
   }
 
+  public setStandingPose(pose: StandingPoseId): void {
+    this._stateMachine.setStandingPose(pose);
+    this._emitCompanionState(true);
+  }
+
   public resetCharacterPosition(): void {
     if (!this._activeCharacter) return;
     this._activeCharacter.rootNode.position.set(0, 0, 0);
@@ -570,6 +577,27 @@ export class ViewerEngine {
     this._activeCharacter.rootNode.rotationQuaternion = Quaternion.Identity();
     this._syncGroundAndShadowToCharacter();
     this._onCharacterRotationChange?.({ x: 0, y: 0, z: 0 });
+  }
+
+  public getCharacterRotationDeg(): { x: number; y: number; z: number } {
+    if (!this._activeCharacter) return { x: 0, y: 0, z: 0 };
+    const q = this._activeCharacter.rootNode.rotationQuaternion;
+    if (!q) {
+      const r = this._activeCharacter.rootNode.rotation;
+      const radToDeg = 180 / Math.PI;
+      return {
+        x: Math.round(r.x * radToDeg),
+        y: Math.round(r.y * radToDeg),
+        z: Math.round(r.z * radToDeg),
+      };
+    }
+    const euler = q.toEulerAngles();
+    const radToDeg = 180 / Math.PI;
+    return {
+      x: Math.round(euler.x * radToDeg),
+      y: Math.round(euler.y * radToDeg),
+      z: Math.round(euler.z * radToDeg),
+    };
   }
 
   public setCharacterRotationDeg(xDeg: number, yDeg: number, zDeg: number): void {
@@ -707,6 +735,7 @@ export class ViewerEngine {
   public getCompanionStateSnapshot(): CompanionStateSnapshot {
     return {
       animState: this._stateMachine.state,
+      standingPose: this._stateMachine.standingPose,
       activeReaction: this._stateMachine.activeReaction,
       lookAtEnabled: this._lookAtController.enabled,
       hitboxesVisible: this._hitboxManager.debugVisible,
@@ -737,6 +766,126 @@ export class ViewerEngine {
     return {
       activePreset: this._activeExpressionPreset,
       morphValues: Object.fromEntries(this._morphWeights),
+    };
+  }
+
+  public getRigDiagnostics(): RigDiagnosticsResult {
+    const ch = this._activeCharacter;
+    if (!ch) {
+      return {
+        loaded: false,
+        characterId: null,
+        name: null,
+        format: null,
+        boneCount: 0,
+        meshCount: 0,
+        rootPosition: { x: 0, y: 0, z: 0 },
+        rootRotationDeg: { x: 0, y: 0, z: 0 },
+        scale: this._characterScale,
+        bounds: null,
+        headBoneName: null,
+        headBoneWorldPos: null,
+        hitboxes: { bound: [], missing: [] },
+        meshes: [],
+        sampleBoneNames: [],
+      };
+    }
+
+    ch.rootNode.computeWorldMatrix(true);
+    const rootWorld = ch.rootNode.getWorldMatrix();
+    const rotDeg = this.getCharacterRotationDeg();
+    const bounds = ch.getBounds();
+    const rigModel = ch.getRigModel();
+    const boneNames = ch.getBoneNames();
+
+    let headBoneName: string | null = null;
+    let headBoneWorldPos: { x: number; y: number; z: number } | null = null;
+    if (rigModel) {
+      const headBone = findNamedBone(rigModel.runtimeBones, [
+        "頭",
+        "head",
+        "Head",
+        "Bip001_Head",
+        "Bip001 Head",
+        "face_Head",
+        "head_01",
+      ]);
+      if (headBone) {
+        headBoneName = headBone.name;
+        const boneMat = new Matrix();
+        const worldMat = new Matrix();
+        headBone.getWorldMatrixToRef(boneMat);
+        boneMat.multiplyToRef(rootWorld, worldMat);
+        const pos = worldMat.getTranslation();
+        headBoneWorldPos = {
+          x: Number(pos.x.toFixed(4)),
+          y: Number(pos.y.toFixed(4)),
+          z: Number(pos.z.toFixed(4)),
+        };
+      }
+    }
+
+    const meshes = ch.meshes.map((m) => {
+      m.computeWorldMatrix(true);
+      const bi = m.getBoundingInfo().boundingBox;
+      const c = bi.centerWorld;
+      const e = bi.extendSizeWorld;
+      return {
+        name: m.name,
+        vertexCount: m.getTotalVertices(),
+        worldCenter: {
+          x: Number(c.x.toFixed(4)),
+          y: Number(c.y.toFixed(4)),
+          z: Number(c.z.toFixed(4)),
+        },
+        worldExtent: {
+          x: Number((e.x * 2).toFixed(4)),
+          y: Number((e.y * 2).toFixed(4)),
+          z: Number((e.z * 2).toFixed(4)),
+        },
+        parentName: m.parent?.name ?? null,
+        skeletonName: m.skeleton?.name ?? null,
+        hasMorphTargets: Boolean(m.morphTargetManager && m.morphTargetManager.numTargets > 0),
+      };
+    });
+
+    return {
+      loaded: true,
+      characterId: ch.entry.id,
+      name: ch.entry.name,
+      format: ch.stats.format,
+      boneCount: ch.stats.boneCount,
+      meshCount: ch.stats.meshCount,
+      rootPosition: {
+        x: Number(ch.rootNode.position.x.toFixed(4)),
+        y: Number(ch.rootNode.position.y.toFixed(4)),
+        z: Number(ch.rootNode.position.z.toFixed(4)),
+      },
+      rootRotationDeg: rotDeg,
+      scale: Number(this._characterScale.toFixed(4)),
+      bounds: {
+        min: {
+          x: Number(bounds.min.x.toFixed(4)),
+          y: Number(bounds.min.y.toFixed(4)),
+          z: Number(bounds.min.z.toFixed(4)),
+        },
+        max: {
+          x: Number(bounds.max.x.toFixed(4)),
+          y: Number(bounds.max.y.toFixed(4)),
+          z: Number(bounds.max.z.toFixed(4)),
+        },
+        center: {
+          x: Number(bounds.center.x.toFixed(4)),
+          y: Number(bounds.center.y.toFixed(4)),
+          z: Number(bounds.center.z.toFixed(4)),
+        },
+        height: Number(bounds.height.toFixed(4)),
+      },
+      headBoneName,
+      headBoneWorldPos,
+      hitboxes: this._hitboxManager.getDiagnostics(),
+      meshes,
+      sampleBoneNames: boneNames.slice(0, 40),
     };
   }
 
@@ -1202,6 +1351,8 @@ export class ViewerEngine {
       torso_poke: 1.2,
       wave_l: 1.5,
       wave_r: 1.5,
+      kick_l: 1.25,
+      kick_r: 1.25,
       nod: 1.15,
       shake_head: 1.2,
     };

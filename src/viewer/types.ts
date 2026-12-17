@@ -18,7 +18,11 @@ export type BodyPartId =
   | "hair"
   | "torso"
   | "hand_l"
-  | "hand_r";
+  | "hand_r"
+  | "leg_l"
+  | "leg_r"
+  | "foot_l"
+  | "foot_r";
 
 export type AnimationState =
   | "idle"
@@ -42,8 +46,18 @@ export interface InteractionEvent {
   characterPosition?: { x: number; y: number; z: number };
 }
 
+export type StandingPoseId =
+  | "stand_neutral"
+  | "arms_relaxed"
+  | "arms_crossed"
+  | "hand_on_hip"
+  | "wave_l"
+  | "wave_r"
+  | "wave_overhead";
+
 export interface CompanionStateSnapshot {
   animState: AnimationState;
+  standingPose?: StandingPoseId;
   activeReaction: string | null;
   lookAtEnabled: boolean;
   hitboxesVisible: boolean;

@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
+import {
+  handlePullListRequest,
+  handlePullRunRequest,
+  isPullerGameId,
+} from "./scripts/lib/pullerMiddleware.ts";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_ROUTE_PREFIX = "/assets-store/";
 
@@ -253,22 +259,31 @@ function createAssetMiddleware(assetsRoot: string) {
           const parsed = JSON.parse(rawBody) as {
             timestamp?: string;
             level?: string;
+            area?: string;
             message?: string;
             details?: string;
           };
           const logDir = path.join(__dirname, "logs");
           fs.mkdirSync(logDir, { recursive: true });
+          const logPath = path.join(logDir, "viewer-errors.log");
           const ts = parsed.timestamp || new Date().toISOString();
           const level = (parsed.level || "error").toUpperCase();
+          const area =
+            (parsed.area || "viewer")
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]/g, "") || "viewer";
           const msg = (parsed.message || "").replace(/\r?\n/g, " ");
-          const details = parsed.details ? ` | ${parsed.details.replace(/\r?\n/g, " ")}` : "";
+          const details = parsed.details
+            ? ` | ${parsed.details.replace(/\r?\n/g, " ")}`
+            : "";
           fs.appendFileSync(
-            path.join(logDir, "viewer-errors.log"),
-            `[${ts}] [${level}] ${msg}${details}\n`,
+            logPath,
+            `[${ts}] [${level}] [${area}] ${msg}${details}\n`,
             "utf8"
           );
-          res.statusCode = 204;
-          res.end();
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.end(JSON.stringify({ ok: true, logPath }));
         } catch {
           res.statusCode = 400;
           res.end("Invalid log payload");
@@ -289,6 +304,23 @@ function createAssetMiddleware(assetsRoot: string) {
       req.on("close", () => {
         sseClients.delete(res);
       });
+      return;
+    }
+
+    if (encodedRel === "__pull/list" && req.method === "GET") {
+      const urlObj = new URL(rawUrl, "http://127.0.0.1");
+      const game = urlObj.searchParams.get("game");
+      if (!isPullerGameId(game)) {
+        res.statusCode = 400;
+        res.end("Invalid game parameter");
+        return;
+      }
+      void handlePullListRequest(game, __dirname, assetsRoot, res);
+      return;
+    }
+
+    if (encodedRel === "__pull/run" && req.method === "POST") {
+      void handlePullRunRequest(req, res, __dirname, assetsRoot);
       return;
     }
 

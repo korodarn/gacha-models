@@ -20,6 +20,15 @@ import {
   filterCharacterGroups,
 } from "./viewer/catalogFilter";
 import { FloatingHudWindow } from "./components/FloatingHudWindow";
+import { PullModelsModal } from "./components/PullModelsModal";
+import {
+  type AppErrorNotice,
+  classifyErrorArea,
+  DEFAULT_VIEWER_LOG_PATH,
+  formatCopyableLogRef,
+  type LogArea,
+  postErrorLog,
+} from "./utils/errorLog";
 import {
   type McpBridgeStatus,
   McpViewportBridge,
@@ -50,6 +59,7 @@ import type {
   ExpressionPresetId,
   InteractionEvent,
   MotionPlaybackState,
+  StandingPoseId,
 } from "./viewer/types";
 import { type LoadedCharacterInfo, ViewerEngine } from "./viewer/viewerEngine";
 import {
@@ -195,7 +205,48 @@ export function App() {
 
   const [loadingLabel, setLoadingLabel] = useState<string | null>(null);
   const [loadPercent, setLoadPercent] = useState<number | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pullModalOpen, setPullModalOpen] = useState(false);
+  const [errorNotice, setErrorNotice] = useState<AppErrorNotice | null>(null);
+  const [copiedLogRef, setCopiedLogRef] = useState(false);
+
+  const pulledIds = useMemo(
+    () => new Set(catalog.map((entry) => entry.id)),
+    [catalog]
+  );
+
+  const clearErrorNotice = useCallback(() => {
+    setErrorNotice(null);
+    setCopiedLogRef(false);
+  }, []);
+
+  const reportError = useCallback(
+    (area: LogArea, message: string, details?: string) => {
+      const timestamp = new Date().toISOString();
+      const id = `${timestamp}-${Math.random().toString(36).slice(2, 8)}`;
+      setCopiedLogRef(false);
+      setErrorNotice({
+        id,
+        area,
+        timestamp,
+        message,
+        details,
+        logPath: DEFAULT_VIEWER_LOG_PATH,
+      });
+      void postErrorLog(ASSETS_BASE_URL, {
+        area,
+        level: "error",
+        timestamp,
+        message,
+        details,
+      }).then((resolvedPath) => {
+        if (!resolvedPath) return;
+        setErrorNotice((prev) =>
+          prev && prev.id === id ? { ...prev, logPath: resolvedPath } : prev
+        );
+      });
+    },
+    []
+  );
 
   const latestStateRef = useRef({
     catalog,
@@ -240,7 +291,7 @@ export function App() {
       setActiveVariantId(variantId);
       setLoadingLabel(`Loading ${entry.name}…`);
       setLoadPercent(null);
-      setErrorMsg(null);
+      clearErrorNotice();
       setActivePreset("neutral");
       setMorphValues({});
 
@@ -273,8 +324,11 @@ export function App() {
         if (seq === loadSeqRef.current) {
           setLoadingLabel(null);
           setLoadPercent(null);
-          setErrorMsg(
-            `Failed to load ${entry.name}: ${(err as Error).message}`
+          const msg = `Failed to load ${entry.name}: ${(err as Error).message}`;
+          reportError(
+            classifyErrorArea(msg, "adapter"),
+            msg,
+            err instanceof Error ? err.stack : undefined
           );
         }
         throw err;
@@ -332,11 +386,16 @@ export function App() {
       }
 
       if (!silent) {
-        setErrorMsg(null);
+        clearErrorNotice();
       }
     } catch (err) {
       if (!silent) {
-        setErrorMsg((err as Error).message);
+        const msg = (err as Error).message;
+        reportError(
+          classifyErrorArea(msg, "puller"),
+          msg,
+          err instanceof Error ? err.stack : undefined
+        );
       }
     } finally {
       if (!silent) {
@@ -386,45 +445,28 @@ export function App() {
   }, [hotReloadNotice]);
 
   useEffect(() => {
-    if (!errorMsg) return;
-    void fetch(`${ASSETS_BASE_URL}/__log`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        timestamp: new Date().toISOString(),
-        level: "error",
-        message: errorMsg,
-      }),
-    }).catch(() => {});
-  }, [errorMsg]);
-
-  useEffect(() => {
     const onWinError = (event: ErrorEvent) => {
-      void fetch(`${ASSETS_BASE_URL}/__log`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          timestamp: new Date().toISOString(),
-          level: "error",
-          message: event.message || "Uncaught window error",
-          details: event.error instanceof Error ? event.error.stack : undefined,
-        }),
-      }).catch(() => {});
+      const msg = event.message || "Uncaught window error";
+      const details = event.error instanceof Error ? event.error.stack : undefined;
+      void postErrorLog(ASSETS_BASE_URL, {
+        area: classifyErrorArea(msg, "viewer"),
+        level: "error",
+        timestamp: new Date().toISOString(),
+        message: msg,
+        details,
+      });
     };
     const onUnhandled = (event: PromiseRejectionEvent) => {
       const reason =
         event.reason instanceof Error
           ? event.reason.stack || event.reason.message
           : String(event.reason);
-      void fetch(`${ASSETS_BASE_URL}/__log`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          timestamp: new Date().toISOString(),
-          level: "unhandledrejection",
-          message: reason,
-        }),
-      }).catch(() => {});
+      void postErrorLog(ASSETS_BASE_URL, {
+        area: classifyErrorArea(reason, "viewer"),
+        level: "unhandledrejection",
+        timestamp: new Date().toISOString(),
+        message: reason,
+      });
     };
     window.addEventListener("error", onWinError);
     window.addEventListener("unhandledrejection", onUnhandled);
@@ -470,6 +512,9 @@ export function App() {
       },
       onStatusChange: (status) => {
         setMcpStatus(status);
+      },
+      onError: (message, details) => {
+        reportError("mcp", message, details);
       },
       handlers: {
         load_character: async (params) => {
@@ -626,6 +671,28 @@ export function App() {
             quality: params.quality,
           });
         },
+        get_rig_diagnostics: async () => {
+          return engine.getRigDiagnostics();
+        },
+        set_character_rotation: async (params) => {
+          const cur = engine.getCharacterRotationDeg();
+          const x = params.xDeg ?? cur.x;
+          const y = params.yDeg ?? cur.y;
+          const z = params.zDeg ?? cur.z;
+          engine.setCharacterRotationDeg(x, y, z);
+          setCharacterRotation({ x, y, z });
+          if (typeof params.hitboxesVisible === "boolean") {
+            engine.setHitboxesVisible(params.hitboxesVisible);
+          }
+          if (typeof params.physicsEnabled === "boolean") {
+            await engine.setPhysicsEnabled(params.physicsEnabled);
+            setPhysicsEnabled(params.physicsEnabled);
+          }
+          return {
+            rotationDeg: engine.getCharacterRotationDeg(),
+            hitboxesVisible: engine.getCompanionStateSnapshot().hitboxesVisible,
+          };
+        },
       },
     });
     mcpBridgeRef.current = bridge;
@@ -736,7 +803,7 @@ export function App() {
       window.clearInterval(timer);
       window.removeEventListener("resize", syncRegions);
     };
-  }, [controlsVisible, railOpen, panelOpen, panelTab, errorMsg, activeInfo]);
+  }, [controlsVisible, railOpen, panelOpen, panelTab, errorNotice, activeInfo, pullModalOpen]);
 
   useEffect(() => {
     engineRef.current?.setShaderSettings(shaderSettings);
@@ -764,7 +831,11 @@ export function App() {
       await engine.setPhysicsEnabled(next);
       setPhysicsEnabled(next);
     } catch (err) {
-      setErrorMsg(`Physics toggle failed: ${(err as Error).message}`);
+      reportError(
+        "viewer",
+        `Physics toggle failed: ${(err as Error).message}`,
+        err instanceof Error ? err.stack : undefined
+      );
     } finally {
       setPhysicsBusy(false);
     }
@@ -778,14 +849,18 @@ export function App() {
       return lower.endsWith(".vmd") || lower.endsWith(".bvmd");
     });
     if (list.length === 0) {
-      setErrorMsg("Please select or drop a .vmd or .bvmd motion file.");
+      reportError("viewer", "Please select or drop a .vmd or .bvmd motion file.");
       return;
     }
     try {
       await engine.loadMotionFiles(list);
-      setErrorMsg(null);
+      clearErrorNotice();
     } catch (err) {
-      setErrorMsg(`Motion load failed: ${(err as Error).message}`);
+      reportError(
+        "viewer",
+        `Motion load failed: ${(err as Error).message}`,
+        err instanceof Error ? err.stack : undefined
+      );
     }
   };
 
@@ -936,14 +1011,24 @@ export function App() {
           collapsed={!railOpen}
           onToggleCollapse={() => setRailOpen((v) => !v)}
           headerExtra={
-            <button
-              type="button"
-              className="icon-btn"
-              title="Refresh catalog.json & variants"
-              onClick={() => void fetchCatalog(false)}
-            >
-              ↻
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                className="pill-btn"
+                title="Pull or import characters from WuWa, NTE, AKE, or Mongil"
+                onClick={() => setPullModalOpen(true)}
+              >
+                Pull / Import
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Refresh catalog.json & variants"
+                onClick={() => void fetchCatalog(false)}
+              >
+                ↻
+              </button>
+            </div>
           }
         >
           <div className="rail-body">
@@ -1610,6 +1695,34 @@ export function App() {
                 </>
               )}
 
+              <div className="shader-subhead">Standing &amp; Arm Pose</div>
+              <div className="preset-grid">
+                {(
+                  [
+                    { id: "stand_neutral", label: "Neutral" },
+                    { id: "arms_relaxed", label: "Relaxed" },
+                    { id: "arms_crossed", label: "Crossed" },
+                    { id: "hand_on_hip", label: "Hand on Hip" },
+                    { id: "wave_l", label: "Wave L" },
+                    { id: "wave_r", label: "Wave R" },
+                    { id: "wave_overhead", label: "Wave High" },
+                  ] as Array<{ id: StandingPoseId; label: string }>
+                ).map((pose) => {
+                  const active =
+                    (companionState.standingPose ?? "stand_neutral") === pose.id;
+                  return (
+                    <button
+                      key={pose.id}
+                      type="button"
+                      className={`pill-btn ${active ? "active" : ""}`}
+                      onClick={() => engineRef.current?.setStandingPose(pose.id)}
+                    >
+                      {pose.label}
+                    </button>
+                  );
+                })}
+              </div>
+
               <div className="shader-subhead">Test Part Reactions</div>
               <div className="preset-grid">
                 {(
@@ -1620,6 +1733,8 @@ export function App() {
                     { part: "torso", label: "Torso" },
                     { part: "hand_l", label: "Wave L" },
                     { part: "hand_r", label: "Wave R" },
+                    { part: "foot_l", label: "Kick L" },
+                    { part: "foot_r", label: "Kick R" },
                   ] as Array<{ part: BodyPartId; label: string }>
                 ).map((item) => (
                   <button
@@ -2226,29 +2341,48 @@ export function App() {
         </div>
       )}
 
+      <PullModelsModal
+        open={pullModalOpen}
+        assetsBaseUrl={ASSETS_BASE_URL}
+        pulledIds={pulledIds}
+        onClose={() => setPullModalOpen(false)}
+        onCatalogRefresh={() => fetchCatalog(true)}
+        onError={(message, details) => reportError("puller", message, details)}
+      />
+
       {/* Error Toast */}
-      {errorMsg && (
+      {errorNotice && (
         <div
           data-overlay-interactive="true"
           className="hud-panel error-banner"
           role="alert"
         >
-          <span style={{ userSelect: "text" }}>{errorMsg}</span>
+          <span className="error-area-tag">[{errorNotice.area}]</span>
+          <span className="error-message" style={{ userSelect: "text" }}>
+            {errorNotice.message}
+          </span>
           <button
             type="button"
             className="pill-btn"
-            title="Copy error message"
+            title="Copy log file path, area tag, timestamp, and summary"
             onClick={() => {
-              void navigator.clipboard?.writeText(errorMsg).catch(() => {});
+              const ref = formatCopyableLogRef(errorNotice);
+              void navigator.clipboard
+                ?.writeText(ref)
+                .then(() => {
+                  setCopiedLogRef(true);
+                  window.setTimeout(() => setCopiedLogRef(false), 1500);
+                })
+                .catch(() => {});
             }}
           >
-            Copy
+            {copiedLogRef ? "Copied!" : "Copy Log Ref"}
           </button>
           <button
             type="button"
             className="icon-btn"
             aria-label="Dismiss error"
-            onClick={() => setErrorMsg(null)}
+            onClick={clearErrorNotice}
           >
             ✕
           </button>

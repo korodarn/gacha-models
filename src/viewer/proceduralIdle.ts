@@ -1,19 +1,26 @@
 import { Space } from "@babylonjs/core/Maths/math.axis";
 import { Quaternion } from "@babylonjs/core/Maths/math.vector";
 
-import { findNamedBone } from "./boneMatcher";
+import {
+  type BoneAxisFrame,
+  CANONICAL_BONE_CANDIDATES,
+  type CanonicalBoneRole,
+  charEulerToLocalQuat,
+  computeBoneAxisFrame,
+  findNamedBone,
+} from "./boneMatcher";
 import type { CharacterRigBone, CharacterRigModel } from "./types";
 
-const IDLE_BONE_CANDIDATES = {
-  上半身: ["上半身", "spine", "Spine", "spine1", "Bip001_Spine", "Bip001_Spine1", "spine_01", "mixamorig:Spine"],
-  上半身2: ["上半身2", "chest", "Chest", "upperChest", "UpperChest", "spine2", "Bip001_Spine2", "spine_02", "spine_03", "mixamorig:Spine2"],
-  首: ["首", "neck", "Neck", "Bip001_Neck", "neck_01", "mixamorig:Neck"],
-  頭: ["頭", "head", "Head", "Bip001_Head", "face_Head", "head_01", "mixamorig:Head"],
-  左肩: ["左肩", "leftShoulder", "LeftShoulder", "l-clavicle", "Bip001_L_Clavicle", "shoulder_l", "clavicle_l", "mixamorig:LeftShoulder"],
-  右肩: ["右肩", "rightShoulder", "RightShoulder", "r-clavicle", "Bip001_R_Clavicle", "shoulder_r", "clavicle_r", "mixamorig:RightShoulder"],
-} as const;
+const IDLE_BONE_ROLES = [
+  "spine_lower",
+  "spine_upper",
+  "neck",
+  "head",
+  "shoulder_l",
+  "shoulder_r",
+] as const satisfies readonly CanonicalBoneRole[];
 
-type IdleBoneName = keyof typeof IDLE_BONE_CANDIDATES;
+type IdleBoneName = (typeof IDLE_BONE_ROLES)[number];
 
 const BLINK_MORPH_CANDIDATES = ["まばたき", "Blink", "blink", "eyeBlinkLeft", "Fcl_EYE_Close"] as const;
 
@@ -24,6 +31,7 @@ const BLINK_MORPH_CANDIDATES = ["まばたき", "Blink", "blink", "eyeBlinkLeft"
 export class ProceduralIdleController {
   private _model: CharacterRigModel | null = null;
   private _bones = new Map<IdleBoneName, CharacterRigBone>();
+  private _axisFrames = new Map<IdleBoneName, BoneAxisFrame>();
   private _blinkMorphName: string | null = null;
   private _enabled = true;
   private _timeSec = 0;
@@ -53,6 +61,7 @@ export class ProceduralIdleController {
     this._resetBlink();
     this._model = model;
     this._bones.clear();
+    this._axisFrames.clear();
     this._blinkMorphName = null;
     this._timeSec = 0;
     this._nextBlinkInSec = 1.6 + Math.random() * 2.2;
@@ -60,12 +69,11 @@ export class ProceduralIdleController {
 
     if (!model) return;
 
-    for (const [role, candidates] of Object.entries(IDLE_BONE_CANDIDATES) as Array<
-      [IdleBoneName, readonly string[]]
-    >) {
-      const found = findNamedBone(model.runtimeBones, candidates);
+    for (const role of IDLE_BONE_ROLES) {
+      const found = findNamedBone(model.runtimeBones, CANONICAL_BONE_CANDIDATES[role]);
       if (found) {
         this._bones.set(role, found);
+        this._axisFrames.set(role, computeBoneAxisFrame(found));
       }
     }
 
@@ -135,12 +143,50 @@ export class ProceduralIdleController {
     const headDrift = Math.sin(this._timeSec * 0.53 + 0.8);
 
     const out = new Map<IdleBoneName, Quaternion>();
-    out.set("上半身", Quaternion.RotationYawPitchRoll(sway * 0.012, breath * 0.012, sway * 0.01));
-    out.set("上半身2", Quaternion.RotationYawPitchRoll(-sway * 0.008, -breath * 0.018, 0));
-    out.set("首", Quaternion.RotationYawPitchRoll(headDrift * 0.016, breath * 0.008, -sway * 0.008));
-    out.set("頭", Quaternion.RotationYawPitchRoll(headDrift * 0.022, -breath * 0.01, sway * 0.012));
-    out.set("左肩", Quaternion.RotationYawPitchRoll(0, 0, -breath * 0.014));
-    out.set("右肩", Quaternion.RotationYawPitchRoll(0, 0, breath * 0.014));
+    out.set(
+      "spine_lower",
+      charEulerToLocalQuat(
+        this._axisFrames.get("spine_lower"),
+        sway * 0.012,
+        breath * 0.012,
+        sway * 0.01
+      )
+    );
+    out.set(
+      "spine_upper",
+      charEulerToLocalQuat(
+        this._axisFrames.get("spine_upper"),
+        -sway * 0.008,
+        -breath * 0.018,
+        0
+      )
+    );
+    out.set(
+      "neck",
+      charEulerToLocalQuat(
+        this._axisFrames.get("neck"),
+        headDrift * 0.016,
+        breath * 0.008,
+        -sway * 0.008
+      )
+    );
+    out.set(
+      "head",
+      charEulerToLocalQuat(
+        this._axisFrames.get("head"),
+        headDrift * 0.022,
+        -breath * 0.01,
+        sway * 0.012
+      )
+    );
+    out.set(
+      "shoulder_l",
+      charEulerToLocalQuat(this._axisFrames.get("shoulder_l"), 0, 0, -breath * 0.014)
+    );
+    out.set(
+      "shoulder_r",
+      charEulerToLocalQuat(this._axisFrames.get("shoulder_r"), 0, 0, breath * 0.014)
+    );
 
     // Auto-blink unless the user is manually overriding the blink morph slider
     if (this._blinkMorphName && manualBlinkWeight === null) {
