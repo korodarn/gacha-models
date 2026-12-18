@@ -11,11 +11,19 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { MorphTarget } from "@babylonjs/core/Morph/morphTarget";
 import type { Scene } from "@babylonjs/core/scene";
+import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
 import { BoneFacialMorphController } from "./boneFacialMorphs";
 import { findNamedBone } from "./boneMatcher";
 import { EndfieldFaceRig, type WarfarinFaceRigData } from "./endfieldFaceRig";
+import {
+  captureGltfRestSnapshot,
+  type GltfSkeletonRestSnapshot,
+  restoreGltfRestPose,
+  retargetGltfAnimationGroup,
+  retargetMmdAnimationToGltf,
+} from "./gltfRetargeter";
 import { GltfSpringPhysics } from "./gltfSpringPhysics";
 import {
   classifyGltfMaterialCategory,
@@ -28,6 +36,7 @@ import type {
   CharacterRigModel,
   LoadedCharacterHandle,
   ModelStats,
+  MotionPlaybackState,
 } from "./types";
 import type { ShaderMode, WuWaSharedUniformState } from "./wuwaToonPlugin";
 
@@ -252,9 +261,19 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   public readonly meshes: AbstractMesh[];
   public readonly stats: ModelStats;
 
+  private readonly _scene: Scene;
   private readonly _container: AssetContainer;
   private readonly _extraDisposables: Array<{ dispose(): void }>;
   private readonly _springPhysics: GltfSpringPhysics;
+  private readonly _restSnapshot: GltfSkeletonRestSnapshot;
+  private readonly _faceBoneSet: ReadonlySet<string>;
+  private _defaultIdleGroup: AnimationGroup | null;
+  private _activeCustomGroup: AnimationGroup | null = null;
+  private _activeCustomContainer: AssetContainer | null = null;
+  private _customName: string | null = null;
+  private _customLoop = true;
+  private _customSpeed = 1.0;
+  private _customPaused = false;
   private readonly _materials: Material[];
   private readonly _toonPlugins: GltfToonMaterialPlugin[];
   private readonly _rigModel: CharacterRigModel;
@@ -265,11 +284,15 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   private _disposed = false;
 
   public constructor(
+    scene: Scene,
     entry: CharacterCatalogEntry,
     rootNode: TransformNode,
     container: AssetContainer,
     extraDisposables: Array<{ dispose(): void }>,
     springPhysics: GltfSpringPhysics,
+    restSnapshot: GltfSkeletonRestSnapshot,
+    faceBoneSet: ReadonlySet<string>,
+    defaultIdleGroup: AnimationGroup | null,
     meshes: AbstractMesh[],
     materials: Material[],
     toonPlugins: GltfToonMaterialPlugin[],
@@ -279,11 +302,15 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     stats: ModelStats,
     localBounds: { min: Vector3; max: Vector3 }
   ) {
+    this._scene = scene;
     this.entry = entry;
     this.rootNode = rootNode;
     this._container = container;
     this._extraDisposables = extraDisposables;
     this._springPhysics = springPhysics;
+    this._restSnapshot = restSnapshot;
+    this._faceBoneSet = faceBoneSet;
+    this._defaultIdleGroup = defaultIdleGroup;
     this.meshes = meshes;
     this._materials = materials;
     this._toonPlugins = toonPlugins;
@@ -359,9 +386,272 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     // No-op for glTF PBR materials.
   }
 
+  public hasActiveAnimation(): boolean {
+    if (this._activeCustomGroup) {
+      return this._activeCustomGroup.isPlaying || !this._customPaused;
+    }
+    return Boolean(this._defaultIdleGroup && this._defaultIdleGroup.isPlaying);
+  }
+
+  public hasCustomClipActive(): boolean {
+    return this._activeCustomGroup !== null;
+  }
+
+  private _getActiveGroupFps(group: AnimationGroup): number {
+    const firstAnim = group.targetedAnimations[0]?.animation;
+    const fps = firstAnim?.framePerSecond;
+    return fps && fps > 0 ? fps : 30;
+  }
+
+  private _startCustomGroup(
+    group: AnimationGroup,
+    container: AssetContainer | null,
+    displayName: string,
+    loop: boolean
+  ): MotionPlaybackState {
+    if (this._defaultIdleGroup) {
+      this._defaultIdleGroup.stop();
+    }
+    this._disposeCustomClipOnly();
+    restoreGltfRestPose(this._restSnapshot, this._faceBoneSet);
+
+    this._activeCustomGroup = group;
+    this._activeCustomContainer = container;
+    this._customName = displayName;
+    this._customLoop = loop;
+    this._customPaused = false;
+    group.speedRatio = this._customSpeed;
+    group.start(loop, this._customSpeed);
+    return this.getClipPlaybackState();
+  }
+
+  private _disposeCustomClipOnly(): void {
+    if (this._activeCustomGroup) {
+      this._activeCustomGroup.stop();
+      this._activeCustomGroup.dispose();
+      this._activeCustomGroup = null;
+    }
+    if (this._activeCustomContainer) {
+      this._activeCustomContainer.dispose();
+      this._activeCustomContainer = null;
+    }
+    this._customName = null;
+    this._customPaused = false;
+  }
+
+  public async playGltfClipFromUrl(
+    url: string,
+    displayName: string,
+    options?: {
+      loop?: boolean;
+      sourceGame?: CharacterCatalogEntry["game"];
+      sourceCharacterId?: string;
+    }
+  ): Promise<MotionPlaybackState> {
+    if (this._disposed) throw new Error("Character handle is disposed.");
+    const slashIdx = url.lastIndexOf("/");
+    const rootUrl = slashIdx >= 0 ? url.slice(0, slashIdx + 1) : "";
+    const fileName = slashIdx >= 0 ? url.slice(slashIdx + 1) : url;
+
+    const clipContainer = await LoadAssetContainerAsync(fileName, this._scene, {
+      rootUrl,
+    });
+    if (this._disposed) {
+      clipContainer.dispose();
+      throw new Error("Character handle was disposed during clip load.");
+    }
+    const srcGroup = clipContainer.animationGroups[0];
+    if (!srcGroup) {
+      clipContainer.dispose();
+      throw new Error(`No animation found inside ${displayName}.`);
+    }
+
+    const isExactSameCharacter =
+      Boolean(options?.sourceCharacterId) &&
+      options?.sourceCharacterId === this.entry.id;
+
+    const { group, matchedBones } = retargetGltfAnimationGroup({
+      scene: this._scene,
+      srcGroup,
+      clipRootNodes: clipContainer.rootNodes,
+      targetSnapshot: this._restSnapshot,
+      targetGame: this.entry.game,
+      sourceGame: options?.sourceGame,
+      faceBoneSet: this._faceBoneSet,
+      name: `clip_${this.entry.slug}_${Date.now()}`,
+      isExactSameCharacter,
+    });
+    srcGroup.stop();
+    if (matchedBones === 0) {
+      group.dispose();
+      clipContainer.dispose();
+      throw new Error(
+        `Clip "${displayName}" matched 0 compatible bones on ${this.entry.name}.`
+      );
+    }
+
+    return this._startCustomGroup(
+      group,
+      clipContainer,
+      displayName,
+      options?.loop ?? true
+    );
+  }
+
+  public async playGltfClipFromFile(file: File): Promise<MotionPlaybackState> {
+    if (this._disposed) throw new Error("Character handle is disposed.");
+    const objUrl = URL.createObjectURL(file);
+    try {
+      const clipContainer = await LoadAssetContainerAsync(objUrl, this._scene, {
+        pluginExtension: ".glb",
+      });
+      if (this._disposed) {
+        clipContainer.dispose();
+        throw new Error("Character handle was disposed during clip load.");
+      }
+      const srcGroup = clipContainer.animationGroups[0];
+      if (!srcGroup) {
+        clipContainer.dispose();
+        throw new Error(`No animation found inside ${file.name}.`);
+      }
+      const { group, matchedBones } = retargetGltfAnimationGroup({
+        scene: this._scene,
+        srcGroup,
+        clipRootNodes: clipContainer.rootNodes,
+        targetSnapshot: this._restSnapshot,
+        targetGame: this.entry.game,
+        faceBoneSet: this._faceBoneSet,
+        name: `clip_file_${Date.now()}`,
+        isExactSameCharacter: false,
+      });
+      srcGroup.stop();
+      if (matchedBones === 0) {
+        group.dispose();
+        clipContainer.dispose();
+        throw new Error(
+          `Clip "${file.name}" matched 0 compatible bones on ${this.entry.name}.`
+        );
+      }
+      const displayName = file.name.replace(/\.(?:glb|gltf)$/i, "");
+      return this._startCustomGroup(group, clipContainer, displayName, true);
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  }
+
+  public playRetargetedMmdAnimation(
+    animation: MmdAnimation,
+    displayName: string,
+    options?: { loop?: boolean }
+  ): MotionPlaybackState {
+    if (this._disposed) throw new Error("Character handle is disposed.");
+    const { group, matchedBones } = retargetMmdAnimationToGltf({
+      scene: this._scene,
+      mmdAnimation: animation,
+      targetSnapshot: this._restSnapshot,
+      faceBoneSet: this._faceBoneSet,
+      name: `vmd_retarget_${Date.now()}`,
+    });
+    if (matchedBones === 0) {
+      group.dispose();
+      throw new Error(
+        `MMD motion "${displayName}" matched 0 humanoid bones on ${this.entry.name}.`
+      );
+    }
+    return this._startCustomGroup(
+      group,
+      null,
+      displayName,
+      options?.loop ?? true
+    );
+  }
+
+  public stopCustomClip(restoreDefaultIdle = true): void {
+    if (!this._activeCustomGroup) return;
+    this._disposeCustomClipOnly();
+    restoreGltfRestPose(this._restSnapshot, this._faceBoneSet);
+    if (restoreDefaultIdle && this._defaultIdleGroup && !this._disposed) {
+      this._defaultIdleGroup.start(true, 1.0);
+    }
+  }
+
+  public toggleClipPlayPause(): void {
+    const group = this._activeCustomGroup;
+    if (!group) return;
+    if (group.isPlaying) {
+      group.pause();
+      this._customPaused = true;
+    } else {
+      this._customPaused = false;
+      group.play(this._customLoop);
+      group.speedRatio = this._customSpeed;
+    }
+  }
+
+  public seekClip(timeSeconds: number): void {
+    const group = this._activeCustomGroup;
+    if (!group) return;
+    const fps = this._getActiveGroupFps(group);
+    const duration = Math.max(0, (group.to - group.from) / fps);
+    const clampedSec = Math.max(0, Math.min(duration, timeSeconds));
+    const frame = group.from + clampedSec * fps;
+    group.goToFrame(frame);
+  }
+
+  public setClipSpeed(speed: number): void {
+    this._customSpeed = Math.max(0.1, Math.min(3.0, speed));
+    if (this._activeCustomGroup) {
+      this._activeCustomGroup.speedRatio = this._customSpeed;
+    }
+  }
+
+  public setClipLoop(loop: boolean): void {
+    this._customLoop = loop;
+    if (this._activeCustomGroup) {
+      this._activeCustomGroup.loopAnimation = loop;
+    }
+  }
+
+  public getClipPlaybackState(): MotionPlaybackState {
+    const group = this._activeCustomGroup;
+    if (!group) {
+      return {
+        hasMotion: false,
+        name: null,
+        isPlaying: false,
+        currentTime: 0,
+        duration: 0,
+        speed: this._customSpeed,
+        loop: this._customLoop,
+      };
+    }
+    const fps = this._getActiveGroupFps(group);
+    const duration = Math.max(0, (group.to - group.from) / fps);
+    const masterFrame = group.animatables[0]?.masterFrame ?? group.from;
+    const currentTime = Math.max(
+      0,
+      Math.min(duration, (masterFrame - group.from) / fps)
+    );
+    return {
+      hasMotion: true,
+      name: this._customName,
+      isPlaying: group.isPlaying,
+      currentTime,
+      duration,
+      speed: this._customSpeed,
+      loop: this._customLoop,
+    };
+  }
+
   public dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
+    this._disposeCustomClipOnly();
+    if (this._defaultIdleGroup) {
+      this._defaultIdleGroup.stop();
+      this._defaultIdleGroup.dispose();
+      this._defaultIdleGroup = null;
+    }
     for (const item of this._extraDisposables) {
       item.dispose();
     }
@@ -678,10 +968,24 @@ export class GltfCharacterAdapter implements CharacterAdapter {
           }
         }
       }
+      // Capture skeleton rest snapshot BEFORE loading/starting any animation clip
+      // so cross-character & VMD retargeting and clip resets use exact bind poses.
+      const snapshotNodes: TransformNode[] = [];
+      for (const skeleton of container.skeletons) {
+        for (const bone of skeleton.bones) {
+          const tn = bone.getTransformNode();
+          if (tn) snapshotNodes.push(tn);
+        }
+      }
+      for (const tn of container.transformNodes) {
+        snapshotNodes.push(tn);
+      }
+      const restSnapshot = captureGltfRestSnapshot(rootNode, snapshotNodes);
+
       // Load and retarget optional looping idle clip (clips/idle.glb),
       // excluding facial rig bones so EndfieldFaceRig owns eyes/lips/jaw cleanly.
       const faceBoneSet = new Set(faceRig?.getBoneNames() ?? []);
-      let hasIdleClip = false;
+      let defaultIdleGroup: AnimationGroup | null = null;
       if (entry.idleClipPath && !scene.isDisposed) {
         try {
           const encodedClipPath = encodeAssetPath(entry.idleClipPath);
@@ -702,36 +1006,20 @@ export class GltfCharacterAdapter implements CharacterAdapter {
             extraDisposables.push(clipContainer);
             const srcGroup: AnimationGroup | undefined = clipContainer.animationGroups[0];
             if (srcGroup) {
-              const nodeByName = new Map<string, TransformNode>();
-              // Prefer actual skeleton joint TransformNodes so outer wrapper nodes
-              // sharing the character name (e.g. Mongil's root "Verna" vs bone "Verna")
-              // never shadow the real skeleton bone.
-              for (const skeleton of container.skeletons) {
-                for (const bone of skeleton.bones) {
-                  const tn = bone.getTransformNode();
-                  if (tn && bone.name && !nodeByName.has(bone.name)) {
-                    nodeByName.set(bone.name, tn);
-                  }
-                }
-              }
-              for (const tn of container.transformNodes) {
-                if (tn.name && !nodeByName.has(tn.name)) {
-                  nodeByName.set(tn.name, tn);
-                }
-              }
-              const retargeted = srcGroup.clone(
-                `idle_${entry.slug}`,
-                (oldTarget) => {
-                  const name = (oldTarget as { name?: string } | null)?.name;
-                  if (!name || faceBoneSet.has(name)) return null;
-                  return nodeByName.get(name) ?? null;
-                },
-                true
-              );
+              const { group } = retargetGltfAnimationGroup({
+                scene,
+                srcGroup,
+                clipRootNodes: clipContainer.rootNodes,
+                targetSnapshot: restSnapshot,
+                targetGame: entry.game,
+                sourceGame: entry.game,
+                faceBoneSet,
+                name: `idle_${entry.slug}`,
+                isExactSameCharacter: true,
+              });
               srcGroup.stop();
-              extraDisposables.push(retargeted);
-              retargeted.start(true, 1.0);
-              hasIdleClip = true;
+              defaultIdleGroup = group;
+              group.start(true, 1.0);
             }
           }
         } catch {
@@ -764,16 +1052,17 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         springExcluded
       );
 
-      // Apply additive reactions/look-at, facial rig, and spring physics AFTER Babylon's
-      // AnimationGroup pass so idle.glb never clobbers reactions, lip-sync, or physics.
+      // Construct handle early so afterAnimObserver can query dynamic animation state
+      let handleRef: GltfCharacterHandle | null = null;
       let lastPostAnimMs = performance.now();
       const afterAnimObserver = scene.onAfterAnimationsObservable.add(() => {
         const now = performance.now();
         const dtSec = Math.min(0.05, Math.max(0.001, (now - lastPostAnimMs) / 1000));
         lastPostAnimMs = now;
+        const hasAnimBase = handleRef?.hasActiveAnimation() ?? false;
 
         for (const wrapper of boneWrappers) {
-          wrapper.applyPostAnimation(hasIdleClip);
+          wrapper.applyPostAnimation(hasAnimBase);
         }
         for (const { src, dst } of faceSyncPairs) {
           dst.position.copyFrom(src.position);
@@ -789,7 +1078,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         }
         faceRig?.reapplyPose();
         boneFacialMorphs?.reapplyPose();
-        springPhysics.stepAndApply(dtSec, hasIdleClip);
+        springPhysics.stepAndApply(dtSec, hasAnimBase);
       });
       extraDisposables.push({
         dispose: () => {
@@ -820,6 +1109,9 @@ export class GltfCharacterAdapter implements CharacterAdapter {
             faceRig?.resetMorphWeights();
             boneFacialMorphs?.resetMorphWeights();
           },
+          setGazeOffset(yawNorm: number, pitchNorm: number): void {
+            faceRig?.setGazeOffset(yawNorm, pitchNorm);
+          },
         },
       };
 
@@ -838,12 +1130,16 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         loadMs: Math.round(performance.now() - startTime),
       };
 
-      return new GltfCharacterHandle(
+      handleRef = new GltfCharacterHandle(
+        scene,
         entry,
         rootNode,
         container,
         extraDisposables,
         springPhysics,
+        restSnapshot,
+        faceBoneSet,
+        defaultIdleGroup,
         meshes,
         materials,
         toonPlugins,
@@ -853,6 +1149,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         stats,
         localBounds
       );
+      return handleRef;
     } catch (err) {
       if (rootNode && !rootNode.isDisposed()) {
         rootNode.dispose(false, false);

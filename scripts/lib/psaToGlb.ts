@@ -86,6 +86,12 @@ export function parsePsa(buf: Buffer): PsaData {
   return { bones, anims, keys: { pos, quat } };
 }
 
+export interface PsaRestPoseNode {
+  parentName?: string;
+  translation?: [number, number, number];
+  rotation?: [number, number, number, number];
+}
+
 /**
  * Converts an ActorX .psa buffer into a minimal glTF 2.0 binary (.glb)
  * containing only the node hierarchy and animation tracks for retargeting.
@@ -97,7 +103,8 @@ export function parsePsa(buf: Buffer): PsaData {
  */
 export function convertPsaToGlb(
   psaBuffer: Buffer,
-  animIndex = 0
+  animIndex = 0,
+  restPoseByName?: ReadonlyMap<string, PsaRestPoseNode>
 ): Buffer {
   const psa = parsePsa(psaBuffer);
   if (psa.bones.length === 0 || psa.anims.length === 0) {
@@ -117,9 +124,27 @@ export function convertPsaToGlb(
     rotation?: [number, number, number, number];
   }> = psa.bones.map((b) => ({ name: b.name }));
 
+  const nodeIdxByName = new Map<string, number>();
+  psa.bones.forEach((b, idx) => {
+    if (b.name && !nodeIdxByName.has(b.name)) {
+      nodeIdxByName.set(b.name, idx);
+    }
+  });
+
+  const hasFlatHierarchy =
+    psa.bones.length > 2 &&
+    psa.bones.slice(1).every((b) => b.parentIndex <= 0);
+
   const sceneRoots: number[] = [];
   for (let i = 0; i < psa.bones.length; i++) {
-    const p = psa.bones[i].parentIndex;
+    let p = psa.bones[i].parentIndex;
+    if (hasFlatHierarchy && restPoseByName) {
+      const parentName = restPoseByName.get(psa.bones[i].name)?.parentName;
+      const mapped = parentName ? nodeIdxByName.get(parentName) : undefined;
+      if (mapped !== undefined && mapped !== i) {
+        p = mapped;
+      }
+    }
     if (i === 0 || p < 0 || p >= psa.bones.length || p === i) {
       sceneRoots.push(i);
     } else {
@@ -195,9 +220,14 @@ export function convertPsaToGlb(
       }
     }
 
-    // Set rest translation/rotation on node from frame 0
-    nodes[b].translation = [tArr[0], tArr[1], tArr[2]];
-    nodes[b].rotation = [rArr[0], rArr[1], rArr[2], rArr[3]];
+    // Set rest translation/rotation on node from restPoseByName (if provided) or frame 0
+    const restNode = restPoseByName?.get(psa.bones[b].name);
+    nodes[b].translation = restNode?.translation
+      ? [...restNode.translation]
+      : [tArr[0], tArr[1], tArr[2]];
+    nodes[b].rotation = restNode?.rotation
+      ? [...restNode.rotation]
+      : [rArr[0], rArr[1], rArr[2], rArr[3]];
 
     const tBuf = Buffer.from(tArr.buffer, tArr.byteOffset, tArr.byteLength);
     const tViewIdx = bufferViews.length;

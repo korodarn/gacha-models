@@ -8,7 +8,12 @@ import type {
   AuxTextureEntry,
   AuxTextureSlot,
   CharacterCatalogEntry,
+  CharacterClipEntry,
 } from "../../src/types/catalog.ts";
+import {
+  classifyClipCategory,
+  formatClipDisplayName,
+} from "./clipClassifier.ts";
 
 export interface UpstreamCharEntry {
   id: number;
@@ -550,6 +555,57 @@ export async function rebuildCatalog(
         if (!fs.existsSync(metaPath)) continue;
         const raw = await fsp.readFile(metaPath, "utf8");
         const entry = JSON.parse(raw) as CharacterCatalogEntry;
+        const clipsDir = path.join(gamePath, slugDir.name, "clips");
+        if (fs.existsSync(clipsDir)) {
+          const existingByPath = new Map(
+            (entry.clips ?? []).map((c) => [c.path, c])
+          );
+          const diskFiles = (await fsp.readdir(clipsDir))
+            .filter((f) => /\.(?:glb|vmd|bvmd)$/i.test(f))
+            .sort();
+          if (diskFiles.length > 0) {
+            const mergedClips: CharacterClipEntry[] = [];
+            for (const fileName of diskFiles) {
+              const relPath = path.posix.join(
+                "originals",
+                entry.game,
+                entry.slug,
+                "clips",
+                fileName
+              );
+              const existing = existingByPath.get(relPath);
+              if (existing) {
+                mergedClips.push(existing);
+                continue;
+              }
+              const stem = path.parse(fileName).name;
+              const ext = path.extname(fileName).toLowerCase().slice(1) as
+                | "glb"
+                | "vmd"
+                | "bvmd";
+              const category =
+                stem.toLowerCase() === "idle"
+                  ? "idle"
+                  : classifyClipCategory(stem);
+              mergedClips.push({
+                id: `${entry.id}/${stem}`,
+                name: formatClipDisplayName(stem, category),
+                category,
+                path: relPath,
+                format: ext,
+                loop: category === "idle" || category === "walk" || category === "run",
+                sourceGame: entry.game,
+              });
+            }
+            entry.clips = mergedClips;
+            if (!entry.idleClipPath) {
+              const idleClip =
+                mergedClips.find((c) => c.path.endsWith("/idle.glb")) ??
+                mergedClips.find((c) => c.category === "idle");
+              if (idleClip) entry.idleClipPath = idleClip.path;
+            }
+          }
+        }
         characters.push(entry);
       }
     }

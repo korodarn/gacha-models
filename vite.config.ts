@@ -7,10 +7,19 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
 import {
+  classifyClipCategory,
+  formatClipDisplayName,
+} from "./scripts/lib/clipClassifier.ts";
+import {
   handlePullListRequest,
   handlePullRunRequest,
   isPullerGameId,
 } from "./scripts/lib/pullerMiddleware.ts";
+import type {
+  CharacterCatalogEntry,
+  MotionIndexEntry,
+  MotionsIndex,
+} from "./src/types/catalog.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_ROUTE_PREFIX = "/assets-store/";
@@ -194,6 +203,156 @@ function scanVariantsIndex(assetsRoot: string) {
   return { generatedAt: new Date().toISOString(), variants };
 }
 
+function scanMotionsIndex(assetsRoot: string): MotionsIndex {
+  const shared: MotionIndexEntry[] = [];
+  const byCharacter: Record<string, MotionIndexEntry[]> = {};
+  const retargetableGlb: MotionIndexEntry[] = [];
+
+  const listFilesRec = (dir: string): string[] => {
+    if (!fs.existsSync(dir)) return [];
+    const out: string[] = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...listFilesRec(full));
+      else if (ent.isFile()) out.push(full);
+    }
+    return out;
+  };
+
+  const toPosixRel = (absPath: string) =>
+    path.relative(assetsRoot, absPath).split(path.sep).join("/");
+
+  const motionsRoot = path.join(assetsRoot, "motions");
+  const sharedDir = path.join(motionsRoot, "shared");
+  for (const filePath of listFilesRec(sharedDir).sort()) {
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext !== ".vmd" && ext !== ".bvmd" && ext !== ".glb") continue;
+    const stem = path.parse(filePath).name;
+    const category = classifyClipCategory(stem);
+    const rel = toPosixRel(filePath);
+    shared.push({
+      clipId: `shared/${path.relative(sharedDir, filePath).split(path.sep).join("/")}`,
+      name: formatClipDisplayName(stem, category),
+      category,
+      format: ext.slice(1) as "vmd" | "bvmd" | "glb",
+      scope: "shared",
+      path: rel,
+      loop: true,
+    });
+  }
+
+  // Per-character motions under assets/motions/<game>/<slug>/
+  if (fs.existsSync(motionsRoot)) {
+    for (const gameEnt of fs.readdirSync(motionsRoot, { withFileTypes: true })) {
+      if (!gameEnt.isDirectory() || gameEnt.name === "shared") continue;
+      const gameDir = path.join(motionsRoot, gameEnt.name);
+      for (const slugEnt of fs.readdirSync(gameDir, { withFileTypes: true })) {
+        if (!slugEnt.isDirectory()) continue;
+        const charId = `${gameEnt.name}:${slugEnt.name}`;
+        const charMotionDir = path.join(gameDir, slugEnt.name);
+        for (const filePath of listFilesRec(charMotionDir).sort()) {
+          const ext = path.extname(filePath).toLowerCase();
+          if (ext !== ".vmd" && ext !== ".bvmd" && ext !== ".glb") continue;
+          const stem = path.parse(filePath).name;
+          const category = classifyClipCategory(stem);
+          const rel = toPosixRel(filePath);
+          (byCharacter[charId] ??= []).push({
+            clipId: `${charId}/${stem}`,
+            name: formatClipDisplayName(stem, category),
+            category,
+            format: ext.slice(1) as "vmd" | "bvmd" | "glb",
+            scope: "character",
+            path: rel,
+            characterId: charId,
+            sourceGame: gameEnt.name as CharacterCatalogEntry["game"],
+            loop: category === "idle" || category === "walk" || category === "run",
+          });
+        }
+      }
+    }
+  }
+
+  // Read catalog.json (or scan originals/*/meta.json) for categorized .glb clips
+  let catalogChars: CharacterCatalogEntry[] = [];
+  const catalogPath = path.join(assetsRoot, "catalog.json");
+  if (fs.existsSync(catalogPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(catalogPath, "utf8")) as {
+        characters?: CharacterCatalogEntry[];
+      };
+      if (Array.isArray(parsed.characters)) {
+        catalogChars = parsed.characters;
+      }
+    } catch {
+      catalogChars = [];
+    }
+  }
+
+  for (const ch of catalogChars) {
+    const seenPaths = new Set((byCharacter[ch.id] ?? []).map((e) => e.path));
+    const list = (byCharacter[ch.id] ??= []);
+
+    if (Array.isArray(ch.clips) && ch.clips.length > 0) {
+      for (const c of ch.clips) {
+        if (seenPaths.has(c.path)) continue;
+        seenPaths.add(c.path);
+        const item: MotionIndexEntry = {
+          clipId: c.id,
+          name: c.name,
+          category: c.category,
+          format: c.format,
+          scope: "character",
+          path: c.path,
+          characterId: ch.id,
+          characterName: ch.name,
+          sourceGame: c.sourceGame ?? ch.game,
+          loop: c.loop,
+          durationSec: c.durationSec,
+        };
+        list.push(item);
+        if (c.format === "glb") {
+          retargetableGlb.push(item);
+        }
+      }
+    } else {
+      const clipsDir = path.join(assetsRoot, "originals", ch.game, ch.slug, "clips");
+      for (const filePath of listFilesRec(clipsDir).sort()) {
+        const ext = path.extname(filePath).toLowerCase();
+        if (ext !== ".glb" && ext !== ".vmd" && ext !== ".bvmd") continue;
+        const rel = toPosixRel(filePath);
+        if (seenPaths.has(rel)) continue;
+        seenPaths.add(rel);
+        const stem = path.parse(filePath).name;
+        const category =
+          stem.toLowerCase() === "idle" ? "idle" : classifyClipCategory(stem);
+        const item: MotionIndexEntry = {
+          clipId: `${ch.id}/${stem}`,
+          name: formatClipDisplayName(stem, category),
+          category,
+          format: ext.slice(1) as "glb" | "vmd" | "bvmd",
+          scope: "character",
+          path: rel,
+          characterId: ch.id,
+          characterName: ch.name,
+          sourceGame: ch.game,
+          loop: category === "idle" || category === "walk" || category === "run",
+        };
+        list.push(item);
+        if (item.format === "glb") {
+          retargetableGlb.push(item);
+        }
+      }
+    }
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    shared,
+    byCharacter,
+    retargetableGlb,
+  };
+}
+
 function createAssetMiddleware(assetsRoot: string) {
   const sseClients = new Set<ServerResponse>();
   let watcherStarted = false;
@@ -224,6 +383,8 @@ function createAssetMiddleware(assetsRoot: string) {
         if (
           normalized === "catalog.json" ||
           normalized.startsWith("variants/") ||
+          normalized.startsWith("motions/") ||
+          normalized.includes("/clips/") ||
           normalized.endsWith("/meta.json")
         ) {
           broadcastChange(normalized);
@@ -326,6 +487,16 @@ function createAssetMiddleware(assetsRoot: string) {
 
     if (encodedRel === "variants-index.json") {
       const payload = JSON.stringify(scanVariantsIndex(assetsRoot), null, 2);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Content-Length", String(Buffer.byteLength(payload)));
+      res.statusCode = 200;
+      res.end(req.method === "HEAD" ? undefined : payload);
+      return;
+    }
+
+    if (encodedRel === "motions-index.json") {
+      const payload = JSON.stringify(scanMotionsIndex(assetsRoot), null, 2);
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader("Cache-Control", "no-cache");
       res.setHeader("Content-Length", String(Buffer.byteLength(payload)));

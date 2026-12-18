@@ -3,7 +3,11 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { CharacterCatalogEntry } from "../src/types/catalog.ts";
+import type { CharacterCatalogEntry, CharacterClipEntry } from "../src/types/catalog.ts";
+import {
+  formatClipDisplayName,
+  selectCategorizedClips,
+} from "./lib/clipClassifier.ts";
 import {
   rebuildCatalog,
   resolveAssetsRoot,
@@ -188,7 +192,8 @@ async function pullAkeCandidate(
   candidate: AkeCharacterCandidate,
   version: string,
   assetsRoot: string,
-  force: boolean
+  force: boolean,
+  clipOptions?: { maxPerCategory?: number; includeAll?: boolean }
 ): Promise<void> {
   const charRoot = path.join(assetsRoot, "originals", "ake", candidate.slug);
   const modelDir = path.join(charRoot, "model");
@@ -252,33 +257,66 @@ async function pullAkeCandidate(
   }
 
   let idleClipPath: string | undefined;
+  const clips: CharacterClipEntry[] = [];
   if (candidate.clipsFile) {
     const clipsDir = path.join(charRoot, "clips");
     const idleDest = path.join(clipsDir, "idle.glb");
-    if (force || !fs.existsSync(idleDest)) {
-      try {
-        const clipsBuf = await fetchBuffer(
-          `${STUDIO_ASSETS_BASE}/${version}/data/${candidate.clipsFile}`
-        );
-        const clipsList = JSON.parse(clipsBuf.toString("utf8")) as WarfarinClipMeta[];
-        const pick =
-          clipsList.find((c) => /uiteam_idle_01/i.test(c.name ?? "") && c.file) ??
-          clipsList.find((c) => /dialog_state_idle_loop/i.test(c.name ?? "") && c.file) ??
-          clipsList.find((c) => /_idle_loop/i.test(c.name ?? "") && c.loop && c.file) ??
-          clipsList.find((c) => /idle/i.test(c.name ?? "") && c.loop && c.file);
-        if (pick?.file) {
-          await fsp.mkdir(clipsDir, { recursive: true });
-          const clipBuf = await fetchBuffer(
-            `${STUDIO_ASSETS_BASE}/${version}/clips/${pick.file}`
-          );
-          await fsp.writeFile(idleDest, clipBuf);
-        }
-      } catch (err) {
-        console.warn(`  [warn] Could not download idle clip: ${(err as Error).message}`);
+    try {
+      const clipsBuf = await fetchBuffer(
+        `${STUDIO_ASSETS_BASE}/${version}/data/${candidate.clipsFile}`
+      );
+      const clipsList = JSON.parse(clipsBuf.toString("utf8")) as WarfarinClipMeta[];
+      const valid = clipsList.filter(
+        (c): c is WarfarinClipMeta & { file: string; name: string } =>
+          Boolean(c.file && c.name)
+      );
+      const selected = selectCategorizedClips(valid, {
+        maxPerCategory: clipOptions?.maxPerCategory ?? 2,
+        includeAll: clipOptions?.includeAll ?? false,
+      });
+
+      if (selected.length > 0) {
+        await fsp.mkdir(clipsDir, { recursive: true });
       }
-    }
-    if (fs.existsSync(idleDest)) {
-      idleClipPath = path.posix.join("originals", "ake", candidate.slug, "clips", "idle.glb");
+      for (const sel of selected) {
+        const filename = sel.isPrimaryIdle ? "idle.glb" : `${sel.slug}.glb`;
+        const dest = path.join(clipsDir, filename);
+        if (force || !fs.existsSync(dest)) {
+          try {
+            const clipBuf = await fetchBuffer(
+              `${STUDIO_ASSETS_BASE}/${version}/clips/${sel.item.file}`
+            );
+            await fsp.writeFile(dest, clipBuf);
+          } catch (err) {
+            console.warn(
+              `  [warn] Could not download clip ${sel.item.name}: ${(err as Error).message}`
+            );
+          }
+        }
+        if (fs.existsSync(dest)) {
+          const relPath = path.posix.join("originals", "ake", candidate.slug, "clips", filename);
+          if (sel.isPrimaryIdle) {
+            idleClipPath = relPath;
+          }
+          clips.push({
+            id: `ake:${candidate.slug}/${sel.slug}`,
+            name: formatClipDisplayName(sel.item.name, sel.category),
+            category: sel.category,
+            path: relPath,
+            format: "glb",
+            ...(typeof sel.item.loop === "boolean" ? { loop: sel.item.loop } : {}),
+            ...(typeof sel.item.duration === "number"
+              ? { durationSec: Number(sel.item.duration.toFixed(3)) }
+              : {}),
+            sourceGame: "ake",
+          });
+        }
+      }
+    } catch (err) {
+      console.warn(`  [warn] Could not fetch clips list: ${(err as Error).message}`);
+      if (fs.existsSync(idleDest)) {
+        idleClipPath = path.posix.join("originals", "ake", candidate.slug, "clips", "idle.glb");
+      }
     }
   }
 
@@ -298,6 +336,7 @@ async function pullAkeCandidate(
     ...(portraitPath ? { portraitPath } : {}),
     ...(faceRigPath ? { faceRigPath } : {}),
     ...(idleClipPath ? { idleClipPath } : {}),
+    ...(clips.length > 0 ? { clips } : {}),
     auxTextures: [],
     source: {
       repo: "studio.warfarin.wiki",
@@ -313,7 +352,7 @@ async function pullAkeCandidate(
   );
 
   console.log(
-    `  Done: ${glbFilename} (${extTextures.length} texture buffer(s), ${downloadedTex} downloaded).`
+    `  Done: ${glbFilename} (${extTextures.length} texture buffer(s), ${downloadedTex} downloaded, ${clips.length} clip(s)).`
   );
 }
 
@@ -328,6 +367,8 @@ Options:
   --starter           Pull starter operator(s) (${STARTER_QUERIES.join(", ")})
   --list              List available Arknights: Endfield operators
   --version <hash>    Override Warfarin Studio 32-char version hash
+  --all-clips         Download all categorized clips instead of capped per category
+  --max-clips <n>     Max clips per category (default: 2)
   --force             Re-download existing .glb and texture buffers
   --reindex           Rebuild assets/catalog.json offline
   --help              Show this help text`);
@@ -340,6 +381,8 @@ async function main(): Promise<void> {
   let useStarter = false;
   let force = false;
   let reindexOnly = false;
+  let allClips = false;
+  let maxClips = 2;
   let explicitVersion: string | null = null;
   const positional: string[] = [];
 
@@ -354,6 +397,11 @@ async function main(): Promise<void> {
       useStarter = true;
     } else if (arg === "--force") {
       force = true;
+    } else if (arg === "--all-clips") {
+      allClips = true;
+    } else if (arg === "--max-clips" && args[i + 1]) {
+      const parsed = parseInt(args[++i], 10);
+      if (Number.isFinite(parsed) && parsed > 0) maxClips = parsed;
     } else if (arg === "--reindex") {
       reindexOnly = true;
     } else if (arg === "--version" && args[i + 1]) {
@@ -437,7 +485,10 @@ async function main(): Promise<void> {
   }
 
   for (const target of targets) {
-    await pullAkeCandidate(target, version, assetsRoot, force);
+    await pullAkeCandidate(target, version, assetsRoot, force, {
+      maxPerCategory: maxClips,
+      includeAll: allClips,
+    });
   }
 
   const rebuilt = await rebuildCatalog(assetsRoot);

@@ -276,6 +276,8 @@ export function createGachaMcpServer(options: {
             displayName: resolved.clip.name,
             loop: args.loop ?? true,
             blendMs: args.blend_ms,
+            sourceGame: resolved.clip.sourceGame,
+            sourceCharacterId: resolved.clip.characterId,
           },
           { timeoutMs: 45_000 }
         );

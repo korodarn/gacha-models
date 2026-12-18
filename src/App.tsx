@@ -12,6 +12,9 @@ import type {
   AssetCatalog,
   AuxTextureSlot,
   CharacterCatalogEntry,
+  ClipCategory,
+  MotionIndexEntry,
+  MotionsIndex,
   VariantCatalogEntry,
   VariantsIndex,
 } from "./types/catalog";
@@ -104,6 +107,8 @@ const INITIAL_COMPANION_STATE: CompanionStateSnapshot = {
   animState: "idle",
   activeReaction: null,
   lookAtEnabled: true,
+  lookAtHeadWeight: 1.0,
+  lookAtEyeWeight: 1.0,
   hitboxesVisible: false,
   hoveredPart: null,
   isDraggingCharacter: false,
@@ -139,6 +144,17 @@ export function App() {
 
   const [catalog, setCatalog] = useState<CharacterCatalogEntry[]>([]);
   const [variantsIndex, setVariantsIndex] = useState<VariantCatalogEntry[]>([]);
+  const [motionsIndex, setMotionsIndex] = useState<MotionsIndex>({
+    generatedAt: "",
+    shared: [],
+    byCharacter: {},
+    retargetableGlb: [],
+  });
+  const [clipCategoryFilter, setClipCategoryFilter] = useState<
+    "all" | ClipCategory
+  >("all");
+  const [clipSearch, setClipSearch] = useState("");
+  const [activeClipId, setActiveClipId] = useState<string | null>(null);
   const [catalogFilter, setCatalogFilter] = useState("");
   const [cardVariantByCharId, setCardVariantByCharId] = useState<Record<string, string>>({});
   const [hotReloadNotice, setHotReloadNotice] = useState<string | null>(null);
@@ -163,7 +179,7 @@ export function App() {
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
   const [panelTab, setPanelTab] = useState<
-    "companion" | "expressions" | "shader" | "info"
+    "companion" | "clips" | "expressions" | "shader" | "info"
   >("companion");
   const [companionState, setCompanionState] = useState<CompanionStateSnapshot>(
     INITIAL_COMPANION_STATE
@@ -292,6 +308,7 @@ export function App() {
       setLoadingLabel(`Loading ${entry.name}…`);
       setLoadPercent(null);
       clearErrorNotice();
+      setActiveClipId(null);
       setActivePreset("neutral");
       setMorphValues({});
 
@@ -342,9 +359,12 @@ export function App() {
       setCatalogLoading(true);
     }
     try {
-      const [catRes, varRes] = await Promise.all([
+      const [catRes, varRes, motRes] = await Promise.all([
         fetch(`${ASSETS_BASE_URL}/catalog.json`, { cache: "no-store" }),
         fetch(`${ASSETS_BASE_URL}/variants-index.json`, { cache: "no-store" }).catch(
+          () => null
+        ),
+        fetch(`${ASSETS_BASE_URL}/motions-index.json`, { cache: "no-store" }).catch(
           () => null
         ),
       ]);
@@ -382,6 +402,21 @@ export function App() {
             }
           }
           return nextVariants;
+        });
+      }
+
+      if (motRes && motRes.ok) {
+        const mData = (await motRes.json()) as MotionsIndex;
+        setMotionsIndex({
+          generatedAt: mData.generatedAt ?? "",
+          shared: Array.isArray(mData.shared) ? mData.shared : [],
+          byCharacter:
+            mData.byCharacter && typeof mData.byCharacter === "object"
+              ? mData.byCharacter
+              : {},
+          retargetableGlb: Array.isArray(mData.retargetableGlb)
+            ? mData.retargetableGlb
+            : [],
         });
       }
 
@@ -571,6 +606,8 @@ export function App() {
               {
                 loop: params.loop,
                 blendMs: params.blendMs,
+                sourceGame: params.sourceGame,
+                sourceCharacterId: params.sourceCharacterId,
               }
             );
             return {
@@ -846,19 +883,49 @@ export function App() {
     if (!engine) return;
     const list = Array.from(files).filter((f) => {
       const lower = f.name.toLowerCase();
-      return lower.endsWith(".vmd") || lower.endsWith(".bvmd");
+      return (
+        lower.endsWith(".vmd") ||
+        lower.endsWith(".bvmd") ||
+        lower.endsWith(".glb")
+      );
     });
     if (list.length === 0) {
-      reportError("viewer", "Please select or drop a .vmd or .bvmd motion file.");
+      reportError("viewer", "Please select or drop a .vmd, .bvmd, or .glb motion file.");
       return;
     }
     try {
       await engine.loadMotionFiles(list);
+      setActiveClipId(null);
       clearErrorNotice();
     } catch (err) {
       reportError(
         "viewer",
         `Motion load failed: ${(err as Error).message}`,
+        err instanceof Error ? err.stack : undefined
+      );
+    }
+  };
+
+  const handlePlayCatalogClip = async (clip: MotionIndexEntry) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    try {
+      await engine.loadMotionFromUrl(
+        encodeStorePath(clip.path),
+        clip.name,
+        clip.format,
+        {
+          loop: clip.loop ?? true,
+          sourceGame: clip.sourceGame,
+          sourceCharacterId: clip.characterId,
+        }
+      );
+      setActiveClipId(clip.clipId);
+      clearErrorNotice();
+    } catch (err) {
+      reportError(
+        "viewer",
+        `Clip load failed (${clip.name}): ${(err as Error).message}`,
         err instanceof Error ? err.stack : undefined
       );
     }
@@ -992,7 +1059,7 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".vmd,.bvmd"
+        accept=".vmd,.bvmd,.glb"
         multiple
         hidden
         onChange={handleFileInputChange}
@@ -1364,9 +1431,20 @@ export function App() {
           type="button"
           className="pill-btn"
           onClick={() => fileInputRef.current?.click()}
-          title="Load .vmd or .bvmd motion file"
+          title="Load .vmd, .bvmd, or .glb motion file"
         >
           Load Motion
+        </button>
+        <button
+          type="button"
+          className="pill-btn"
+          onClick={() => {
+            setPanelOpen(true);
+            setPanelTab("clips");
+          }}
+          title="Open Animation & Clip Picker"
+        >
+          Clips
         </button>
 
         {motionState.hasMotion ? (
@@ -1421,14 +1499,17 @@ export function App() {
               type="button"
               className="icon-btn"
               title="Clear motion and return to idle"
-              onClick={() => engineRef.current?.clearMotion()}
+              onClick={() => {
+                engineRef.current?.clearMotion();
+                setActiveClipId(null);
+              }}
             >
               ✕
             </button>
           </>
         ) : (
           <span className="motion-hint">
-            {idleEnabled ? "Procedural Idle active" : "Idle paused"} · Drop .vmd / .bvmd anywhere
+            {idleEnabled ? "Procedural Idle active" : "Idle paused"} · Drop .vmd / .bvmd / .glb anywhere
           </span>
         )}
           </div>
@@ -1466,6 +1547,13 @@ export function App() {
                 onClick={() => setPanelTab("companion")}
               >
                 Interact
+              </button>
+              <button
+                type="button"
+                className={`pill-btn ${panelTab === "clips" ? "active" : ""}`}
+                onClick={() => setPanelTab("clips")}
+              >
+                Clips
               </button>
               <button
                 type="button"
@@ -1593,6 +1681,47 @@ export function App() {
                 >
                   Reset Rot
                 </button>
+              </div>
+
+              <div className="morph-slider-list" style={{ marginTop: 6 }}>
+                <label className="morph-row">
+                  <span className="morph-name">Head Weight</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={companionState.lookAtHeadWeight ?? 1.0}
+                    onChange={(e) =>
+                      engineRef.current?.setLookAtWeights(
+                        parseFloat(e.target.value),
+                        companionState.lookAtEyeWeight ?? 1.0
+                      )
+                    }
+                  />
+                  <span className="morph-val">
+                    {(companionState.lookAtHeadWeight ?? 1.0).toFixed(2)}
+                  </span>
+                </label>
+                <label className="morph-row">
+                  <span className="morph-name">Eye Weight</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={companionState.lookAtEyeWeight ?? 1.0}
+                    onChange={(e) =>
+                      engineRef.current?.setLookAtWeights(
+                        companionState.lookAtHeadWeight ?? 1.0,
+                        parseFloat(e.target.value)
+                      )
+                    }
+                  />
+                  <span className="morph-val">
+                    {(companionState.lookAtEyeWeight ?? 1.0).toFixed(2)}
+                  </span>
+                </label>
               </div>
 
               <div className="slider-row" style={{ marginTop: "8px" }}>
@@ -2120,6 +2249,173 @@ export function App() {
                 </label>
               </div>
             </div>
+          ) : panelTab === "clips" ? (
+            (() => {
+              const charId = activeInfo.entry.id;
+              const isGltf =
+                activeInfo.entry.format === "glb" ||
+                activeInfo.entry.format === "gltf";
+              const charClips = motionsIndex.byCharacter[charId] ?? [];
+              const q = clipSearch.trim().toLowerCase();
+              const matchesFilter = (c: MotionIndexEntry) => {
+                if (
+                  clipCategoryFilter !== "all" &&
+                  c.category !== clipCategoryFilter
+                ) {
+                  return false;
+                }
+                if (!q) return true;
+                return (
+                  c.name.toLowerCase().includes(q) ||
+                  c.clipId.toLowerCase().includes(q) ||
+                  (c.characterName ?? "").toLowerCase().includes(q)
+                );
+              };
+
+              const filteredCharClips = charClips.filter(matchesFilter);
+              const filteredShared = motionsIndex.shared.filter(matchesFilter);
+              const filteredCross = isGltf
+                ? motionsIndex.retargetableGlb
+                    .filter((c) => c.characterId !== charId)
+                    .filter(matchesFilter)
+                : [];
+
+              return (
+                <div className="morph-panel">
+                  <div className="section-row">
+                    <span className="section-label">Animation &amp; Clip Picker</span>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => {
+                        engineRef.current?.clearMotion();
+                        setActiveClipId(null);
+                      }}
+                    >
+                      Default Idle
+                    </button>
+                  </div>
+
+                  <div className="preset-grid">
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "idle", label: "Idle" },
+                        { id: "walk", label: "Walk" },
+                        { id: "run", label: "Run" },
+                        { id: "emote", label: "Emote" },
+                        { id: "combat", label: "Combat" },
+                      ] as Array<{ id: "all" | ClipCategory; label: string }>
+                    ).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className={`pill-btn ${clipCategoryFilter === cat.id ? "active" : ""}`}
+                        onClick={() => setClipCategoryFilter(cat.id)}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <input
+                    type="search"
+                    className="morph-search"
+                    placeholder="Filter clips by name or character…"
+                    value={clipSearch}
+                    onChange={(e) => setClipSearch(e.target.value)}
+                  />
+
+                  <div className="shader-subhead">
+                    Character Clips ({filteredCharClips.length})
+                  </div>
+                  {filteredCharClips.length === 0 ? (
+                    <div className="aux-empty">
+                      No pulled clips for {activeInfo.entry.name} match the filter.
+                    </div>
+                  ) : (
+                    <div className="clip-list">
+                      {filteredCharClips.map((clip) => (
+                        <button
+                          key={clip.clipId}
+                          type="button"
+                          className={`clip-row ${activeClipId === clip.clipId ? "active" : ""}`}
+                          onClick={() => void handlePlayCatalogClip(clip)}
+                        >
+                          <span className="clip-name">{clip.name}</span>
+                          <span className={`clip-badge cat-${clip.category}`}>
+                            {clip.category}
+                          </span>
+                          <span className="clip-badge fmt">{clip.format}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="shader-subhead">
+                    Shared Motions ({filteredShared.length})
+                  </div>
+                  {filteredShared.length === 0 ? (
+                    <div className="aux-empty">
+                      Place shared .vmd / .bvmd / .glb files in assets/motions/shared/ or drop one onto the viewport.
+                    </div>
+                  ) : (
+                    <div className="clip-list">
+                      {filteredShared.map((clip) => (
+                        <button
+                          key={clip.clipId}
+                          type="button"
+                          className={`clip-row ${activeClipId === clip.clipId ? "active" : ""}`}
+                          onClick={() => void handlePlayCatalogClip(clip)}
+                        >
+                          <span className="clip-name">{clip.name}</span>
+                          <span className={`clip-badge cat-${clip.category}`}>
+                            {clip.category}
+                          </span>
+                          <span className="clip-badge fmt">{clip.format}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {isGltf && (
+                    <>
+                      <div className="shader-subhead">
+                        Cross-Model Retarget Clips ({filteredCross.length})
+                      </div>
+                      {filteredCross.length === 0 ? (
+                        <div className="aux-empty">
+                          No other pulled .glb character clips match.
+                        </div>
+                      ) : (
+                        <div className="clip-list">
+                          {filteredCross.map((clip) => (
+                            <button
+                              key={clip.clipId}
+                              type="button"
+                              className={`clip-row ${activeClipId === clip.clipId ? "active" : ""}`}
+                              onClick={() => void handlePlayCatalogClip(clip)}
+                            >
+                              <span className="clip-name">
+                                {clip.name}
+                                <span className="clip-source-sub">
+                                  {" "}
+                                  · {clip.sourceGame?.toUpperCase()}{" "}
+                                  {clip.characterName ?? ""}
+                                </span>
+                              </span>
+                              <span className={`clip-badge cat-${clip.category}`}>
+                                {clip.category}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()
           ) : panelTab === "expressions" ? (
             <div className="morph-panel">
               <div className="section-row">

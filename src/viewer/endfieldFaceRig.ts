@@ -128,6 +128,8 @@ export class EndfieldFaceRig {
   private readonly _ctrlIndex = new Map<string, number>();
   private readonly _virtualMorphs = new Map<string, VirtualMorphBinding>();
   private readonly _morphWeights = new Map<string, number>();
+  private _gazeYawNorm = 0;
+  private _gazePitchNorm = 0;
   private readonly _ctrlWeights: Float32Array;
   private readonly _touchedBones: Uint8Array;
 
@@ -295,7 +297,27 @@ export class EndfieldFaceRig {
   }
 
   public reapplyPose(): void {
-    if (this._morphWeights.size === 0) return;
+    if (
+      this._morphWeights.size === 0 &&
+      Math.abs(this._gazeYawNorm) < 1e-4 &&
+      Math.abs(this._gazePitchNorm) < 1e-4
+    ) {
+      return;
+    }
+    this._applyPose();
+  }
+
+  public setGazeOffset(yawNorm: number, pitchNorm: number): void {
+    const nextYaw = Math.max(-1, Math.min(1, yawNorm));
+    const nextPitch = Math.max(-1, Math.min(1, pitchNorm));
+    if (
+      Math.abs(nextYaw - this._gazeYawNorm) < 1e-4 &&
+      Math.abs(nextPitch - this._gazePitchNorm) < 1e-4
+    ) {
+      return;
+    }
+    this._gazeYawNorm = nextYaw;
+    this._gazePitchNorm = nextPitch;
     this._applyPose();
   }
 
@@ -325,6 +347,28 @@ export class EndfieldFaceRig {
         const next = this._ctrlWeights[ctrlIdx] + morphWeight * weight;
         this._ctrlWeights[ctrlIdx] = next > 1 ? 1 : next;
       }
+    }
+
+    const applyGazeCtrl = (ctrlName: string, amount: number) => {
+      if (amount <= 1e-4) return;
+      const idx = this._ctrlIndex.get(ctrlName);
+      if (idx === undefined) return;
+      const next = this._ctrlWeights[idx] + amount;
+      this._ctrlWeights[idx] = next > 1 ? 1 : next;
+    };
+    if (this._gazeYawNorm > 0) {
+      applyGazeCtrl("eye_offset_r_L_ctrl", this._gazeYawNorm);
+      applyGazeCtrl("eye_offset_r_R_ctrl", this._gazeYawNorm);
+    } else if (this._gazeYawNorm < 0) {
+      applyGazeCtrl("eye_offset_l_L_ctrl", -this._gazeYawNorm);
+      applyGazeCtrl("eye_offset_l_R_ctrl", -this._gazeYawNorm);
+    }
+    if (this._gazePitchNorm > 0) {
+      applyGazeCtrl("eye_offset_u_L_ctrl", this._gazePitchNorm);
+      applyGazeCtrl("eye_offset_u_R_ctrl", this._gazePitchNorm);
+    } else if (this._gazePitchNorm < 0) {
+      applyGazeCtrl("eye_offset_d_L_ctrl", -this._gazePitchNorm);
+      applyGazeCtrl("eye_offset_d_R_ctrl", -this._gazePitchNorm);
     }
 
     const nextTouched = new Uint8Array(this._bones.length);

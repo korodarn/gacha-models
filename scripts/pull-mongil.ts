@@ -6,17 +6,22 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import type { CharacterClipEntry } from "../src/types/catalog.ts";
 import {
   DEFAULT_MONGIL_GAME_DIR,
   importMongilModel,
   resolveMongilGameDir,
 } from "./extract-mongil.ts";
 import {
+  formatClipDisplayName,
+  selectCategorizedClips,
+} from "./lib/clipClassifier.ts";
+import {
   rebuildCatalog,
   resolveAssetsRoot,
   slugify,
 } from "./lib/pull-phoshco.ts";
-import { convertPsaToGlb } from "./lib/psaToGlb.ts";
+import { convertPsaToGlb, type PsaRestPoseNode } from "./lib/psaToGlb.ts";
 
 export interface MongilCharacterManifest {
   name: string;
@@ -27,6 +32,7 @@ export interface MongilCharacterManifest {
   faceMeshAsset?: string;
   altMeshAssets: string[];
   idleAnimAssets: string[];
+  animAssets: string[];
   textureAssets: string[];
   portraitAsset?: string;
 }
@@ -115,6 +121,7 @@ export async function discoverMongilCharacters(
     faceMeshAsset?: string;
     altMeshAssets: string[];
     idleAnimAssets: string[];
+    animAssets: string[];
     textureAssets: string[];
     portraitAsset?: string;
   }
@@ -154,6 +161,7 @@ export async function discoverMongilCharacters(
         meshAsset: null,
         altMeshAssets: [],
         idleAnimAssets: [],
+        animAssets: [],
         textureAssets: [],
       };
       byName.set(charName, rec);
@@ -175,10 +183,16 @@ export async function discoverMongilCharacters(
       continue;
     }
 
-    if (
-      /^Animation\/Sequence\/.*(?:_N_Idle|_A_Idle|_Idle)$/i.test(relNoExt)
-    ) {
-      rec.idleAnimAssets.push(assetPath);
+    if (/^Animation\/Sequence\/[^/]+$/i.test(relNoExt)) {
+      if (
+        !/(?:_Face|_Facial|_Cam|_Weapon|_Montage|_Add)$/i.test(relNoExt) &&
+        !/_(?:Start|End)_/i.test(relNoExt)
+      ) {
+        rec.animAssets.push(assetPath);
+      }
+      if (/(?:_N_Idle|_A_Idle|_Idle)$/i.test(relNoExt)) {
+        rec.idleAnimAssets.push(assetPath);
+      }
     } else if (/^Face\/[^/]+_Face$/i.test(relNoExt)) {
       rec.faceMeshAsset = assetPath;
     } else if (/^Face\/.*_(?:B|N|ARM|Mask|SRMask)$/i.test(relNoExt)) {
@@ -200,6 +214,7 @@ export async function discoverMongilCharacters(
 
     rec.altMeshAssets.sort();
     rec.idleAnimAssets.sort();
+    rec.animAssets.sort();
     rec.textureAssets.sort();
 
     results.push({
@@ -213,6 +228,7 @@ export async function discoverMongilCharacters(
       ...(rec.faceMeshAsset ? { faceMeshAsset: rec.faceMeshAsset } : {}),
       altMeshAssets: rec.altMeshAssets,
       idleAnimAssets: rec.idleAnimAssets,
+      animAssets: rec.animAssets,
       textureAssets: rec.textureAssets,
       ...(portraitAsset ? { portraitAsset } : {}),
     });
@@ -498,6 +514,8 @@ Options:
   --umodel <path>     Path to native umodel or Windows umodel_64.exe (auto-runs via wine)
   --ue-ver <ver>      Unreal version for umodel (default: ue5.4)
   --aes <key>         Optional AES key if required
+  --all-clips         Export all categorized animation clips
+  --max-clips <n>     Max clips per category (default: 2)
   --import <path>     Import an exported .glb/.gltf (or folder) into assets/originals/mongil/
   --game-dir <dir>    Override STARDIVE install directory (default: ${DEFAULT_MONGIL_GAME_DIR})
   --reindex           Rebuild assets/catalog.json offline
@@ -519,6 +537,8 @@ async function main(): Promise<void> {
   let umodelArg = process.env.UMODEL_BIN?.trim() || undefined;
   let ueVersion = "ue5.4";
   let aesKey: string | undefined = loadLocalAesKey();
+  let allClips = false;
+  let maxClips = 2;
   const positional: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -532,6 +552,11 @@ async function main(): Promise<void> {
       infoTarget = args[++i];
     } else if (arg === "--starter") {
       useStarter = true;
+    } else if (arg === "--all-clips") {
+      allClips = true;
+    } else if (arg === "--max-clips" && args[i + 1]) {
+      const parsed = parseInt(args[++i], 10);
+      if (Number.isFinite(parsed) && parsed > 0) maxClips = parsed;
     } else if (arg === "--reindex") {
       reindexOnly = true;
     } else if (arg === "--game-dir" && args[i + 1]) {
@@ -762,36 +787,159 @@ async function main(): Promise<void> {
           portraitRel = path.posix.join("originals", "mongil", target.slug, "portrait.png");
         }
 
-        // Export and convert idle AnimSequence (.psa -> clips/idle.glb)
+        // Build rest-pose hierarchy map from the exported body .gltf for PSA -> GLB
+        const restPoseByName = new Map<string, PsaRestPoseNode>();
+        const bodyGltfAbs = gltfFiles.find((f) => !/_face\.gltf$/i.test(f));
+        if (bodyGltfAbs) {
+          try {
+            const doc = JSON.parse(await fsp.readFile(bodyGltfAbs, "utf8")) as {
+              nodes?: Array<{
+                name?: string;
+                children?: number[];
+                translation?: [number, number, number];
+                rotation?: [number, number, number, number];
+              }>;
+            };
+            const nodesList = doc.nodes ?? [];
+            const parentOfIdx = new Map<number, number>();
+            nodesList.forEach((n, pIdx) => {
+              for (const childIdx of n.children ?? []) {
+                parentOfIdx.set(childIdx, pIdx);
+              }
+            });
+            nodesList.forEach((n, idx) => {
+              if (!n.name) return;
+              const pIdx = parentOfIdx.get(idx);
+              const parentName = pIdx !== undefined ? nodesList[pIdx]?.name : undefined;
+              restPoseByName.set(n.name, {
+                ...(parentName ? { parentName } : {}),
+                ...(n.translation ? { translation: n.translation } : {}),
+                ...(n.rotation ? { rotation: n.rotation } : {}),
+              });
+            });
+          } catch {
+            // Fall back to PSA frame-0 rest pose
+          }
+        }
+
+        // Export and convert categorized AnimSequences (.psa -> clips/*.glb)
         let idleClipPath: string | undefined;
-        const idleAsset =
-          target.idleAnimAssets.find((a) => /_n_idle\.uasset$/i.test(a)) ??
-          target.idleAnimAssets.find((a) => /_dialog_idle\.uasset$/i.test(a)) ??
-          target.idleAnimAssets[0];
-        if (idleAsset) {
+        const clips: CharacterClipEntry[] = [];
+        const animPool =
+          target.animAssets.length > 0
+            ? target.animAssets
+            : baseChar?.animAssets ?? [];
+        const animCandidates = animPool.map((assetPath) => {
+          const stem = path.posix.basename(assetPath, ".uasset");
+          return {
+            name: stem,
+            assetPath,
+            loop: /idle|walk|run/i.test(stem),
+          };
+        });
+        const selectedAnims = selectCategorizedClips(animCandidates, {
+          maxPerCategory: maxClips,
+          includeAll: allClips,
+        });
+
+        if (selectedAnims.length > 0) {
           const animStage = await fsp.mkdtemp(path.join(os.tmpdir(), "mongil-anim-"));
           try {
-            runUmodel({
-              umodelBin,
-              paksDir: mergedPaksDir,
-              ueVersion,
-              aesKey,
-              asGltf: false,
-              packages: [toUnrealPackagePath(idleAsset)],
-              outDir: animStage,
-            });
+            const animPkgs = selectedAnims.map((s) =>
+              toUnrealPackagePath(s.item.assetPath)
+            );
+            try {
+              runUmodel({
+                umodelBin,
+                paksDir: mergedPaksDir,
+                ueVersion,
+                aesKey,
+                asGltf: false,
+                packages: animPkgs,
+                outDir: animStage,
+              });
+            } catch {
+              // Fallback: export one by one so a single failing sequence does not abort others
+              for (const pkg of animPkgs) {
+                try {
+                  runUmodel({
+                    umodelBin,
+                    paksDir: mergedPaksDir,
+                    ueVersion,
+                    aesKey,
+                    asGltf: false,
+                    packages: [pkg],
+                    outDir: animStage,
+                  });
+                } catch {
+                  // Skip failing animation sequence
+                }
+              }
+            }
+
             const animFiles = await listFilesRecursive(animStage);
-            const psaFile = animFiles.find((f) => f.toLowerCase().endsWith(".psa"));
-            if (psaFile) {
-              const psaBuf = await fsp.readFile(psaFile);
-              const glbBuf = convertPsaToGlb(psaBuf);
-              const clipsDir = path.join(assetsRoot, "originals", "mongil", target.slug, "clips");
-              await fsp.mkdir(clipsDir, { recursive: true });
-              await fsp.writeFile(path.join(clipsDir, "idle.glb"), glbBuf);
-              idleClipPath = path.posix.join("originals", "mongil", target.slug, "clips", "idle.glb");
+            const psaFiles = animFiles.filter((f) =>
+              f.toLowerCase().endsWith(".psa")
+            );
+            const clipsDir = path.join(
+              assetsRoot,
+              "originals",
+              "mongil",
+              target.slug,
+              "clips"
+            );
+            await fsp.mkdir(clipsDir, { recursive: true });
+
+            for (const sel of selectedAnims) {
+              const stemLower = sel.item.name.toLowerCase();
+              const psaFile =
+                psaFiles.find(
+                  (f) => path.basename(f, ".psa").toLowerCase() === stemLower
+                ) ??
+                psaFiles.find((f) =>
+                  path.basename(f, ".psa").toLowerCase().includes(stemLower)
+                );
+              if (!psaFile) continue;
+              try {
+                const psaBuf = await fsp.readFile(psaFile);
+                const glbBuf = convertPsaToGlb(
+                  psaBuf,
+                  0,
+                  restPoseByName.size > 0 ? restPoseByName : undefined
+                );
+                const filename = sel.isPrimaryIdle
+                  ? "idle.glb"
+                  : `${sel.slug}.glb`;
+                await fsp.writeFile(path.join(clipsDir, filename), glbBuf);
+                const relPath = path.posix.join(
+                  "originals",
+                  "mongil",
+                  target.slug,
+                  "clips",
+                  filename
+                );
+                if (sel.isPrimaryIdle) {
+                  idleClipPath = relPath;
+                }
+                clips.push({
+                  id: `mongil:${target.slug}/${sel.slug}`,
+                  name: formatClipDisplayName(sel.item.name, sel.category),
+                  category: sel.category,
+                  path: relPath,
+                  format: "glb",
+                  loop: sel.item.loop,
+                  sourceGame: "mongil",
+                });
+              } catch (err) {
+                console.warn(
+                  `  [warn] Clip ${sel.item.name} conversion failed: ${(err as Error).message}`
+                );
+              }
             }
           } catch (err) {
-            console.warn(`  [warn] Idle clip export failed: ${(err as Error).message}`);
+            console.warn(
+              `  [warn] Clip export failed: ${(err as Error).message}`
+            );
           } finally {
             await fsp.rm(animStage, { recursive: true, force: true });
           }
@@ -804,10 +952,11 @@ async function main(): Promise<void> {
           portraitPath: portraitRel,
           faceMeshRelPath,
           idleClipPath,
+          clips,
           assetsRoot,
         });
         console.log(
-          `  Done: ${entry.id} -> ${entry.modelPath} (${boundTextures} material(s) textured${faceMeshRelPath ? ", face mesh linked" : ""}${idleClipPath ? ", idle clip saved" : ""}${portraitRel ? ", portrait saved" : ""})`
+          `  Done: ${entry.id} -> ${entry.modelPath} (${boundTextures} material(s) textured${faceMeshRelPath ? ", face mesh linked" : ""}${clips.length > 0 ? `, ${clips.length} clip(s) saved` : idleClipPath ? ", idle clip saved" : ""}${portraitRel ? ", portrait saved" : ""})`
         );
       } finally {
         await fsp.rm(staging, { recursive: true, force: true });

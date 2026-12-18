@@ -1267,3 +1267,80 @@ body,
   justify-content: flex-end;
   gap: 8px;
 }
+
+
+.clip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.clip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.55);
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.clip-row:hover {
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.clip-row.active {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.clip-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-source-sub {
+  font-size: 10px;
+  opacity: 0.65;
+}
+
+.clip-badge {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  flex-shrink: 0;
+}
+
+.clip-badge.cat-idle {
+  background: rgba(34, 197, 94, 0.18);
+  color: #bbf7d0;
+}
+
+.clip-badge.cat-walk,
+.clip-badge.cat-run {
+  background: rgba(56, 189, 248, 0.2);
+  color: #bae6fd;
+}
+
+.clip-badge.cat-emote {
+  background: rgba(168, 85, 247, 0.2);
+  color: #e9d5ff;
+}
+
+.clip-badge.cat-combat {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fed7aa;
+}

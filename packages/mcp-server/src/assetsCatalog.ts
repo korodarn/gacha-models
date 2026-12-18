@@ -341,30 +341,27 @@ export async function listMotionClips(
   character?: BridgeCatalogEntry | null
 ): Promise<MotionClipInfo[]> {
   const motionsRoot = path.join(assetsRoot, "motions");
-  if (!fs.existsSync(motionsRoot)) return [];
-
-  const scanDirs: Array<{ dir: string; scope: "shared" | "character" }> = [
-    { dir: path.join(motionsRoot, "shared"), scope: "shared" },
-  ];
-
-  if (character) {
-    scanDirs.push({
-      dir: path.join(motionsRoot, character.game, character.slug),
-      scope: "character",
-    });
-  } else {
-    // Include all game/character subdirs when no filter character is active
-    try {
-      const topEntries = await fsp.readdir(motionsRoot, { withFileTypes: true });
-      for (const entry of topEntries) {
-        if (!entry.isDirectory() || entry.name === "shared") continue;
-        scanDirs.push({
-          dir: path.join(motionsRoot, entry.name),
-          scope: "character",
-        });
+  const scanDirs: Array<{ dir: string; scope: "shared" | "character" }> = [];
+  if (fs.existsSync(motionsRoot)) {
+    scanDirs.push({ dir: path.join(motionsRoot, "shared"), scope: "shared" });
+    if (character) {
+      scanDirs.push({
+        dir: path.join(motionsRoot, character.game, character.slug),
+        scope: "character",
+      });
+    } else {
+      try {
+        const topEntries = await fsp.readdir(motionsRoot, { withFileTypes: true });
+        for (const entry of topEntries) {
+          if (!entry.isDirectory() || entry.name === "shared") continue;
+          scanDirs.push({
+            dir: path.join(motionsRoot, entry.name),
+            scope: "character",
+          });
+        }
+      } catch {
+        // Ignore read failures
       }
-    } catch {
-      // Ignore read failures
     }
   }
 
@@ -376,7 +373,7 @@ export async function listMotionClips(
     files.sort();
     for (const filePath of files) {
       const ext = path.extname(filePath).toLowerCase();
-      if (ext !== ".vmd" && ext !== ".bvmd") continue;
+      if (ext !== ".vmd" && ext !== ".bvmd" && ext !== ".glb") continue;
 
       const relToAssets = toPosix(path.relative(assetsRoot, filePath));
       if (seen.has(relToAssets)) continue;
@@ -393,10 +390,48 @@ export async function listMotionClips(
       clips.push({
         clipId: relToMotions,
         name: path.parse(filePath).name,
-        format: ext === ".bvmd" ? "bvmd" : "vmd",
+        format: ext === ".bvmd" ? "bvmd" : ext === ".glb" ? "glb" : "vmd",
         scope,
         relativePath: relToAssets,
         sizeBytes,
+      });
+    }
+  }
+
+  // Also include categorized .glb clips from originals/<game>/<slug>/clips/
+  const catalog = await readCatalog(assetsRoot);
+  const targetChars = character ? [character] : catalog.characters;
+  for (const ch of targetChars) {
+    const metaClips = Array.isArray(ch.clips) ? ch.clips : [];
+    const byPath = new Map(metaClips.map((c) => [c.path, c]));
+    const clipsDir = path.join(assetsRoot, "originals", ch.game, ch.slug, "clips");
+    const files = await listFilesRecursive(clipsDir);
+    files.sort();
+    for (const filePath of files) {
+      const ext = path.extname(filePath).toLowerCase();
+      if (ext !== ".glb" && ext !== ".vmd" && ext !== ".bvmd") continue;
+      const relToAssets = toPosix(path.relative(assetsRoot, filePath));
+      if (seen.has(relToAssets)) continue;
+      seen.add(relToAssets);
+
+      const meta = byPath.get(relToAssets);
+      let sizeBytes = 0;
+      try {
+        sizeBytes = (await fsp.stat(filePath)).size;
+      } catch {
+        sizeBytes = 0;
+      }
+      const stem = path.parse(filePath).name;
+      clips.push({
+        clipId: meta?.id ?? `${ch.id}/${stem}`,
+        name: meta?.name ?? stem,
+        format: (meta?.format ?? ext.slice(1)) as "vmd" | "bvmd" | "glb",
+        scope: "character",
+        relativePath: relToAssets,
+        sizeBytes,
+        ...(meta?.category ? { category: meta.category } : {}),
+        characterId: ch.id,
+        sourceGame: meta?.sourceGame ?? ch.game,
       });
     }
   }

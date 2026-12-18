@@ -92,6 +92,25 @@ export interface BridgeAuxTextureEntry {
   filename: string;
 }
 
+export type BridgeClipCategory =
+  | "idle"
+  | "walk"
+  | "run"
+  | "emote"
+  | "combat"
+  | "other";
+
+export interface BridgeCharacterClipEntry {
+  id: string;
+  name: string;
+  category: BridgeClipCategory;
+  path: string;
+  format: "glb" | "vmd" | "bvmd";
+  loop?: boolean;
+  durationSec?: number;
+  sourceGame?: "wuwa" | "nte" | "ake" | "mongil";
+}
+
 export interface BridgeCatalogEntry {
   id: string;
   upstreamId: number;
@@ -110,6 +129,7 @@ export interface BridgeCatalogEntry {
   faceMeshPath?: string;
   faceRigPath?: string;
   idleClipPath?: string;
+  clips?: BridgeCharacterClipEntry[];
   auxTextures: BridgeAuxTextureEntry[];
   exception?: boolean;
   source: {
@@ -137,10 +157,13 @@ export interface CharacterVariantInfo {
 export interface MotionClipInfo {
   clipId: string;
   name: string;
-  format: "vmd" | "bvmd";
+  format: "vmd" | "bvmd" | "glb";
   scope: "shared" | "character";
   relativePath: string;
   sizeBytes: number;
+  category?: BridgeClipCategory;
+  characterId?: string;
+  sourceGame?: "wuwa" | "nte" | "ake" | "mongil";
 }
 
 export interface SpeakingKeyframe {
@@ -220,8 +243,10 @@ export interface PlayAnimationParams {
   loop?: boolean;
   blendMs?: number;
   motionUrl?: string;
-  format?: "vmd" | "bvmd";
+  format?: "vmd" | "bvmd" | "glb";
   displayName?: string;
+  sourceGame?: "wuwa" | "nte" | "ake" | "mongil";
+  sourceCharacterId?: string;
 }
 
 export interface PlayAnimationResult {

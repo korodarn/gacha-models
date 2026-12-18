@@ -3,6 +3,7 @@ import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Space } from "@babylonjs/core/Maths/math.axis";
 import type { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
+import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
@@ -60,6 +61,8 @@ export interface CompanionStateSnapshot {
   standingPose?: StandingPoseId;
   activeReaction: string | null;
   lookAtEnabled: boolean;
+  lookAtHeadWeight?: number;
+  lookAtEyeWeight?: number;
   hitboxesVisible: boolean;
   hoveredPart: BodyPartId | null;
   isDraggingCharacter: boolean;
@@ -115,6 +118,7 @@ export interface CharacterRigBone {
 export interface CharacterRigMorphController {
   setMorphWeight(morphName: string, weight: number): void;
   resetMorphWeights(): void;
+  setGazeOffset?(yawNorm: number, pitchNorm: number): void;
 }
 
 export interface CharacterRigModel {
@@ -139,6 +143,28 @@ export interface LoadedCharacterHandle {
   setEyeThroughHairAlpha(alpha: number): void;
   setPhysicsEnabled?(enabled: boolean): void;
   renderEyeThroughHairPass(renderPassId: number): void;
+  playGltfClipFromUrl?(
+    url: string,
+    displayName: string,
+    options?: {
+      loop?: boolean;
+      sourceGame?: CharacterCatalogEntry["game"];
+      sourceCharacterId?: string;
+    }
+  ): Promise<MotionPlaybackState>;
+  playGltfClipFromFile?(file: File): Promise<MotionPlaybackState>;
+  playRetargetedMmdAnimation?(
+    animation: MmdAnimation,
+    displayName: string,
+    options?: { loop?: boolean }
+  ): MotionPlaybackState;
+  stopCustomClip?(restoreDefaultIdle?: boolean): void;
+  toggleClipPlayPause?(): void;
+  seekClip?(timeSeconds: number): void;
+  setClipSpeed?(speed: number): void;
+  setClipLoop?(loop: boolean): void;
+  getClipPlaybackState?(): MotionPlaybackState;
+  hasCustomClipActive?(): boolean;
   dispose(): void;
 }
 

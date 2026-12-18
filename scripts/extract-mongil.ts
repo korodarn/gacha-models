@@ -6,7 +6,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import type { CharacterCatalogEntry } from "../src/types/catalog.ts";
+import type { CharacterCatalogEntry, CharacterClipEntry } from "../src/types/catalog.ts";
 import {
   rebuildCatalog,
   resolveAssetsRoot,
@@ -173,6 +173,7 @@ export async function importMongilModel(options: {
   portraitPath?: string;
   faceMeshRelPath?: string;
   idleClipPath?: string;
+  clips?: CharacterClipEntry[];
   element?: string;
   weaponType?: string;
   gender?: string;
@@ -245,6 +246,7 @@ export async function importMongilModel(options: {
         }
       : {}),
     ...(options.idleClipPath ? { idleClipPath: options.idleClipPath } : {}),
+    ...(options.clips && options.clips.length > 0 ? { clips: options.clips } : {}),
     auxTextures: [],
     source: {
       repo: "local:stardive",

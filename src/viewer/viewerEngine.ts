@@ -439,7 +439,7 @@ export class ViewerEngine {
           dtSeconds,
           this._scene,
           this._camera,
-          this._loadedAnimation !== null,
+          this._hasCustomMotion(),
           this._morphWeights
         );
       },
@@ -529,6 +529,11 @@ export class ViewerEngine {
 
   public setLookAtEnabled(enabled: boolean): void {
     this._lookAtController.setEnabled(enabled);
+    this._emitCompanionState(true);
+  }
+
+  public setLookAtWeights(headWeight: number, eyeWeight: number): void {
+    this._lookAtController.setWeights(headWeight, eyeWeight);
     this._emitCompanionState(true);
   }
 
@@ -738,6 +743,8 @@ export class ViewerEngine {
       standingPose: this._stateMachine.standingPose,
       activeReaction: this._stateMachine.activeReaction,
       lookAtEnabled: this._lookAtController.enabled,
+      lookAtHeadWeight: this._lookAtController.headWeight,
+      lookAtEyeWeight: this._lookAtController.eyeWeight,
       hitboxesVisible: this._hitboxManager.debugVisible,
       hoveredPart: this._hoveredPart,
       isDraggingCharacter: this._isDraggingCharacter,
@@ -746,7 +753,17 @@ export class ViewerEngine {
     };
   }
 
+  private _hasCustomMotion(): boolean {
+    return (
+      this._loadedAnimation !== null ||
+      Boolean(this._activeCharacter?.hasCustomClipActive?.())
+    );
+  }
+
   public getMotionPlaybackState(): MotionPlaybackState {
+    if (this._activeCharacter?.hasCustomClipActive?.()) {
+      return this._activeCharacter.getClipPlaybackState!();
+    }
     return {
       hasMotion: this._loadedAnimation !== null,
       name: this._loadedAnimationName,
@@ -1209,8 +1226,23 @@ export class ViewerEngine {
   public async loadMotionFiles(files: File[]): Promise<void> {
     if (this._disposed || files.length === 0) return;
 
+    const glbFile = files.find((f) => f.name.toLowerCase().endsWith(".glb"));
     const bvmdFile = files.find((f) => f.name.toLowerCase().endsWith(".bvmd"));
     const vmdFiles = files.filter((f) => f.name.toLowerCase().endsWith(".vmd"));
+
+    if (glbFile) {
+      if (!this._activeCharacter?.playGltfClipFromFile) {
+        throw new Error(
+          "Playing .glb clips requires a glTF/GLB character (AKE or Mongil)."
+        );
+      }
+      this._clearMmdMotionOnly();
+      this._stateMachine.setProceduralBlendMs(undefined);
+      await this._activeCharacter.playGltfClipFromFile(glbFile);
+      this._emitMotionState(true);
+      this._emitCompanionState(true);
+      return;
+    }
 
     let animation: MmdAnimation;
     let displayName: string;
@@ -1228,20 +1260,28 @@ export class ViewerEngine {
         buffers.length === 1 ? buffers[0] : buffers
       );
     } else {
-      throw new Error("Unsupported motion file. Please use .vmd or .bvmd.");
+      throw new Error("Unsupported motion file. Please use .vmd, .bvmd, or .glb.");
     }
 
     if (this._disposed) return;
 
-    this._loadedAnimation = animation;
-    this._loadedAnimationName = displayName;
-    this._userPaused = false;
     this._stateMachine.setProceduralBlendMs(undefined);
 
     if (this._mmdModel) {
+      this._loadedAnimation = animation;
+      this._loadedAnimationName = displayName;
+      this._userPaused = false;
       this._bindAnimationToModel(animation);
       await this._mmdRuntime.seekAnimation(0, true);
       await this._mmdRuntime.playAnimation();
+    } else if (this._activeCharacter?.playRetargetedMmdAnimation) {
+      this._clearMmdMotionOnly();
+      this._activeCharacter.playRetargetedMmdAnimation(animation, displayName, {
+        loop: this._motionLoop,
+      });
+    } else {
+      this._loadedAnimation = animation;
+      this._loadedAnimationName = displayName;
     }
 
     this._emitMotionState(true);
@@ -1251,11 +1291,38 @@ export class ViewerEngine {
   public async loadMotionFromUrl(
     url: string,
     displayName: string,
-    format: "vmd" | "bvmd",
-    options?: { loop?: boolean; blendMs?: number }
+    format: "vmd" | "bvmd" | "glb",
+    options?: {
+      loop?: boolean;
+      blendMs?: number;
+      sourceGame?: CharacterCatalogEntry["game"];
+      sourceCharacterId?: string;
+    }
   ): Promise<MotionPlaybackState> {
     if (this._disposed) {
       throw new Error("ViewerEngine is disposed.");
+    }
+
+    if (format === "glb") {
+      if (!this._activeCharacter?.playGltfClipFromUrl) {
+        throw new Error(
+          "Playing .glb clips requires a glTF/GLB character (AKE or Mongil)."
+        );
+      }
+      this._clearMmdMotionOnly();
+      this._stateMachine.setProceduralBlendMs(options?.blendMs);
+      const state = await this._activeCharacter.playGltfClipFromUrl(
+        url,
+        displayName,
+        {
+          loop: options?.loop ?? true,
+          sourceGame: options?.sourceGame,
+          sourceCharacterId: options?.sourceCharacterId,
+        }
+      );
+      this._emitMotionState(true);
+      this._emitCompanionState(true);
+      return state;
     }
 
     const response = await fetch(url);
@@ -1282,16 +1349,24 @@ export class ViewerEngine {
       throw new Error("ViewerEngine is disposed.");
     }
 
-    this._loadedAnimation = animation;
-    this._loadedAnimationName = displayName;
-    this._userPaused = false;
     this._motionLoop = options?.loop ?? true;
     this._stateMachine.setProceduralBlendMs(options?.blendMs);
 
     if (this._mmdModel) {
+      this._loadedAnimation = animation;
+      this._loadedAnimationName = displayName;
+      this._userPaused = false;
       this._bindAnimationToModel(animation);
       await this._mmdRuntime.seekAnimation(0, true);
       await this._mmdRuntime.playAnimation();
+    } else if (this._activeCharacter?.playRetargetedMmdAnimation) {
+      this._clearMmdMotionOnly();
+      this._activeCharacter.playRetargetedMmdAnimation(animation, displayName, {
+        loop: this._motionLoop,
+      });
+    } else {
+      this._loadedAnimation = animation;
+      this._loadedAnimationName = displayName;
     }
 
     this._emitMotionState(true);
@@ -1373,6 +1448,11 @@ export class ViewerEngine {
   }
 
   public async togglePlayPause(): Promise<void> {
+    if (this._activeCharacter?.hasCustomClipActive?.()) {
+      this._activeCharacter.toggleClipPlayPause?.();
+      this._emitMotionState(true);
+      return;
+    }
     if (!this._loadedAnimation) return;
     if (this._mmdRuntime.isAnimationPlaying) {
       this._userPaused = true;
@@ -1392,6 +1472,11 @@ export class ViewerEngine {
   }
 
   public async seekMotion(timeSeconds: number): Promise<void> {
+    if (this._activeCharacter?.hasCustomClipActive?.()) {
+      this._activeCharacter.seekClip?.(timeSeconds);
+      this._emitMotionState(true);
+      return;
+    }
     if (!this._loadedAnimation) return;
     const frameTime = Math.max(0, timeSeconds * 30);
     await this._mmdRuntime.seekAnimation(frameTime, true);
@@ -1401,16 +1486,17 @@ export class ViewerEngine {
   public setMotionSpeed(speed: number): void {
     this._motionSpeed = Math.max(0.1, Math.min(3.0, speed));
     this._mmdRuntime.timeScale = this._motionSpeed;
+    this._activeCharacter?.setClipSpeed?.(this._motionSpeed);
     this._emitMotionState(true);
   }
 
   public setMotionLoop(loop: boolean): void {
     this._motionLoop = loop;
+    this._activeCharacter?.setClipLoop?.(loop);
     this._emitMotionState(true);
   }
 
-  public clearMotion(blendMs?: number): void {
-    this._stateMachine.setProceduralBlendMs(blendMs);
+  private _clearMmdMotionOnly(): void {
     this._mmdRuntime.pauseAnimation();
     this._userPaused = false;
     if (this._mmdModel && this._activeAnimHandle !== null) {
@@ -1420,6 +1506,12 @@ export class ViewerEngine {
     this._activeAnimHandle = null;
     this._loadedAnimation = null;
     this._loadedAnimationName = null;
+  }
+
+  public clearMotion(blendMs?: number): void {
+    this._stateMachine.setProceduralBlendMs(blendMs);
+    this._clearMmdMotionOnly();
+    this._activeCharacter?.stopCustomClip?.(true);
     this._emitMotionState(true);
     this._emitCompanionState(true);
   }
@@ -1811,22 +1903,25 @@ export class ViewerEngine {
   }
 
   private _handleMotionLoopAndUiTick(nowMs: number): void {
-    if (!this._loadedAnimation) return;
+    const hasCustomClip = Boolean(this._activeCharacter?.hasCustomClipActive?.());
+    if (!this._loadedAnimation && !hasCustomClip) return;
 
-    const durationFrames = this._mmdRuntime.animationFrameTimeDuration;
-    if (
-      this._motionLoop &&
-      !this._userPaused &&
-      durationFrames > 0 &&
-      !this._mmdRuntime.isAnimationPlaying &&
-      this._mmdRuntime.currentFrameTime >= durationFrames - 0.05
-    ) {
-      void this._mmdRuntime.seekAnimation(0, true).then(() => {
-        if (!this._disposed && !this._userPaused && this._loadedAnimation) {
-          return this._mmdRuntime.playAnimation();
-        }
-        return undefined;
-      });
+    if (this._loadedAnimation) {
+      const durationFrames = this._mmdRuntime.animationFrameTimeDuration;
+      if (
+        this._motionLoop &&
+        !this._userPaused &&
+        durationFrames > 0 &&
+        !this._mmdRuntime.isAnimationPlaying &&
+        this._mmdRuntime.currentFrameTime >= durationFrames - 0.05
+      ) {
+        void this._mmdRuntime.seekAnimation(0, true).then(() => {
+          if (!this._disposed && !this._userPaused && this._loadedAnimation) {
+            return this._mmdRuntime.playAnimation();
+          }
+          return undefined;
+        });
+      }
     }
 
     if (nowMs - this._lastMotionEmitMs >= 66) {
@@ -2288,7 +2383,7 @@ export class ViewerEngine {
 
     const snapshot = this.getCompanionStateSnapshot();
 
-    const sig = `${snapshot.animState}|${snapshot.activeReaction}|${snapshot.lookAtEnabled}|${snapshot.hitboxesVisible}|${snapshot.hoveredPart}|${snapshot.isDraggingCharacter}|${snapshot.speakingSimulated}|${snapshot.lipSyncMode ?? ""}`;
+    const sig = `${snapshot.animState}|${snapshot.standingPose ?? ""}|${snapshot.activeReaction}|${snapshot.lookAtEnabled}|${snapshot.lookAtHeadWeight?.toFixed(2) ?? ""}|${snapshot.lookAtEyeWeight?.toFixed(2) ?? ""}|${snapshot.hitboxesVisible}|${snapshot.hoveredPart}|${snapshot.isDraggingCharacter}|${snapshot.speakingSimulated}|${snapshot.lipSyncMode ?? ""}`;
     if (!force && sig === this._lastCompanionSig) return;
 
     this._lastCompanionEmitMs = nowMs;

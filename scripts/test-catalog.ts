@@ -9,6 +9,11 @@ import {
   buildBaseCharacterGroups,
   filterCharacterGroups,
 } from "../src/viewer/catalogFilter.ts";
+import { normalizeHumanoidBoneKey } from "../src/viewer/humanoidBoneMap.ts";
+import {
+  classifyClipCategory,
+  selectCategorizedClips,
+} from "./lib/clipClassifier.ts";
 import {
   listVariantsForCharacter,
   readCatalog,
@@ -471,4 +476,104 @@ test("parsePullListOutput parses WuWa, NTE, AKE, and Mongil --list output", () =
   const mongil = parsePullListOutput("mongil", mongilOut);
   assert.equal(mongil.length, 1);
   assert.equal(mongil[0].id, "mongil:verna");
+});
+
+test("classifyClipCategory and selectCategorizedClips categorize and cap AKE/Mongil clips", () => {
+  assert.equal(classifyClipCategory("A_actor_ardelia_uiteam_idle_01"), "idle");
+  assert.equal(classifyClipCategory("A_actor_ardelia_walk_loop"), "walk");
+  assert.equal(classifyClipCategory("A_actor_ardelia_run_loop"), "run");
+  assert.equal(classifyClipCategory("A_actor_ardelia_emote_wave"), "emote");
+  assert.equal(classifyClipCategory("A_actor_ardelia_attack01"), "combat");
+  assert.equal(classifyClipCategory("Verna_N_Idle"), "idle");
+  assert.equal(classifyClipCategory("Verna_Walk"), "walk");
+  assert.equal(classifyClipCategory("Verna_Run"), "run");
+  assert.equal(classifyClipCategory("Verna_Skill_01"), "combat");
+
+  const items = [
+    { name: "A_actor_ardelia_idle_other", loop: true },
+    { name: "A_actor_ardelia_uiteam_idle_01", loop: true },
+    { name: "A_actor_ardelia_idle_03", loop: false },
+    { name: "A_actor_ardelia_walk_start", loop: false },
+    { name: "A_actor_ardelia_walk_01", loop: true },
+    { name: "A_actor_ardelia_walk_02", loop: true },
+    { name: "A_actor_ardelia_walk_03", loop: true },
+    { name: "A_actor_ardelia_attack01", loop: false },
+  ];
+  const selected = selectCategorizedClips(items, { maxPerCategory: 2 });
+  const primaryIdle = selected.find((s) => s.isPrimaryIdle);
+  assert.equal(primaryIdle?.item.name, "A_actor_ardelia_uiteam_idle_01");
+  assert.equal(selected.filter((s) => s.category === "idle").length, 2);
+  assert.equal(selected.filter((s) => s.category === "walk").length, 2);
+  assert.ok(selected.every((s) => s.item.name !== "A_actor_ardelia_walk_start"));
+  assert.equal(selected.filter((s) => s.category === "combat").length, 1);
+});
+
+test("normalizeHumanoidBoneKey maps AKE, Mongil, Mixamo, and MMD bones identically", () => {
+  const upperArmL = [
+    "Bip001_L_UpperArm",
+    "Bip001-L-UpperArm",
+    "Verna-L-UpperArm",
+    "mixamorig:LeftArm",
+    "左腕",
+  ];
+  for (const name of upperArmL) {
+    assert.equal(normalizeHumanoidBoneKey(name), "l_upperarm");
+  }
+  assert.equal(normalizeHumanoidBoneKey("Verna-R-Calf"), "r_calf");
+  assert.equal(normalizeHumanoidBoneKey("Bip001_R_Calf"), "r_calf");
+  assert.equal(normalizeHumanoidBoneKey("右ひざ"), "r_calf");
+  assert.equal(normalizeHumanoidBoneKey("Verna-Spine2"), "spine2");
+  assert.equal(normalizeHumanoidBoneKey("上半身2"), "spine2");
+  assert.equal(normalizeHumanoidBoneKey("Bip001-Head"), "head");
+  assert.equal(normalizeHumanoidBoneKey("頭"), "head");
+  assert.equal(normalizeHumanoidBoneKey("Verna-L-Finger01"), "l_finger01");
+  assert.equal(normalizeHumanoidBoneKey("Bip001_L_Finger01"), "l_finger01");
+  assert.equal(normalizeHumanoidBoneKey("左親指１"), "l_finger01");
+});
+
+test("convertPsaToGlb reconstructs parent hierarchy and bind transforms from restPoseByName", () => {
+  const makeChunk = (id: string, dataSize: number, count: number, payload: Buffer) => {
+    const hdr = Buffer.alloc(32, 0);
+    hdr.write(id, 0, "ascii");
+    hdr.writeUInt32LE(dataSize, 24);
+    hdr.writeUInt32LE(count, 28);
+    return Buffer.concat([hdr, payload]);
+  };
+  const boneNames = ["Verna_Root", "Verna-Pelvis", "Verna-Spine"];
+  const boneBuf = Buffer.alloc(120 * 3, 0);
+  boneNames.forEach((name, i) => {
+    boneBuf.write(name, i * 120, "utf8");
+    // Simulate flat PSA parentIndex=0 for all bones
+    boneBuf.writeInt32LE(0, i * 120 + 72);
+  });
+  const head = makeChunk("ANIMHEAD", 0, 0, Buffer.alloc(0));
+  const bones = makeChunk("BONENAMES", 120, 3, boneBuf);
+
+  const animInfoBuf = Buffer.alloc(168, 0);
+  animInfoBuf.write("Verna_Walk", 0, "utf8");
+  animInfoBuf.writeInt32LE(3, 128);
+  animInfoBuf.writeFloatLE(30, 152);
+  animInfoBuf.writeInt32LE(1, 164);
+  const anims = makeChunk("ANIMINFO", 168, 1, animInfoBuf);
+
+  const keyPayload = Buffer.alloc(32 * 3, 0);
+  for (let i = 0; i < 3; i++) {
+    keyPayload.writeFloatLE(1, i * 32 + 24);
+  }
+  const keys = makeChunk("ANIMKEYS", 32, 3, keyPayload);
+
+  const restPose = new Map([
+    ["Verna_Root", { translation: [0, 0, 0] as [number, number, number] }],
+    ["Verna-Pelvis", { parentName: "Verna_Root" }],
+    ["Verna-Spine", { parentName: "Verna-Pelvis" }],
+  ]);
+
+  const glb = convertPsaToGlb(Buffer.concat([head, bones, anims, keys]), 0, restPose);
+  const doc = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString("utf8")) as {
+    scenes: Array<{ nodes: number[] }>;
+    nodes: Array<{ name: string; children?: number[] }>;
+  };
+  assert.deepEqual(doc.scenes[0].nodes, [0]);
+  assert.deepEqual(doc.nodes[0].children, [1]);
+  assert.deepEqual(doc.nodes[1].children, [2]);
 });
