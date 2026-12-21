@@ -260,16 +260,16 @@ Now that the core viewer, Tauri Wayland overlay, MCP bridge, and multi-game adap
 
 ### Prioritized Summary
 
-| Priority | Addition | Complexity | Primary Files / Areas | Recommended Model |
-| :--- | :--- | :--- | :--- | :--- |
-| **P1** | Error Logging Polish & Copyable Log Notice | **Easiest** | `vite.config.ts`, `src/App.tsx`, `logs/viewer-errors.log` | **`Gemini 4 Hydrogen`** |
-| **P2** | Expanded Hitboxes (Feet / Legs) & Kick Reactions | **Easy** | `src/viewer/hitboxManager.ts`, `src/viewer/animationStateMachine.ts`, `src/viewer/types.ts` | **`Gemini 4 Hydrogen`** |
-| **P3** | In-App Model Puller & Importer UI (`--list` + Import All) | **Easy–Medium** | `src/components/`, `vite.config.ts`, `scripts/pull-*.ts` | **`Gemini 4 Hydrogen`** *(Neon if process-streaming/Tauri IPC gets complex)* |
-| **P4** | Cross-Game Action Consistency (`wave`, Arm Poses, Bone Normalization) | **Medium** | `src/viewer/animationStateMachine.ts`, `src/viewer/boneMatcher.ts` | **`Orchestrator (Neon)`** *(Hydrogen for extra pose presets)* |
-| **P5** | Unified Look-At Cursor (Head + Eyes Together Across All 4 Games) | **Medium** | `src/viewer/lookAtController.ts`, `src/viewer/endfieldFaceRig.ts` | **`Orchestrator (Neon)`** *(Hydrogen for Mongil bone patterns & sliders)* |
-| **P6** | Pulling & Mapping Additional Animations (WuWa, NTE, AKE, Mongil) | **Medium–Hard** | `scripts/pull-ake.ts`, `scripts/pull-mongil.ts`, `assets/motions/` | **`Gemini 4 Hydrogen`** *(puller/UI)* / **`Orchestrator (Neon)`** *(retargeting)* |
-| **P7** | Clothing Separation Assessment & External Skin / Outfit Loading | **Hard** | `src/viewer/`, `assets/variants/`, `gacha-model-editor`, [OUTFIT_MODDING_AND_BLENDER_MCP.md](docs/OUTFIT_MODDING_AND_BLENDER_MCP.md) | **`Gemini 4 Hydrogen`** *(inspector/importer/Blender MCP runs)* / **`Orchestrator (Neon)`** *(mesh/material swaps & `bpy` template)* |
-| **P8** | 3D Background Scenes, Environments, & Walking / Full Idle Mode | **Hardest** | `src/viewer/viewerEngine.ts`, `assets/scenes/`, `references/endfield-studio` | **`Orchestrator (Neon)`** *(Hydrogen for extra stage presets)* |
+| Priority | Addition | Status | Complexity | Primary Files / Areas | Recommended Model |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **P1** | Error Logging Polish & Copyable Log Notice | **Done** | **Easiest** | `vite.config.ts`, `src/App.tsx`, `src/utils/errorLog.ts`, `logs/viewer-errors.log` | **`Gemini 4 Hydrogen`** |
+| **P2** | Expanded Hitboxes (Feet / Legs) & Kick Reactions | **Done** | **Easy** | `src/viewer/hitboxManager.ts`, `src/viewer/animationStateMachine.ts`, `src/viewer/types.ts` | **`Gemini 4 Hydrogen`** |
+| **P3** | In-App Model Puller & Importer UI (`--list` + Import All) | **Done** | **Easy–Medium** | `src/components/PullModelsModal.tsx`, `scripts/lib/pullerMiddleware.ts`, `vite.config.ts`, `scripts/pull-*.ts` | **`Gemini 4 Hydrogen`** *(Neon if process-streaming/Tauri IPC gets complex)* |
+| **P4** | Cross-Game Action Consistency (`wave`, Arm Poses, Bone Normalization) | **Done** | **Medium** | `src/viewer/animationStateMachine.ts`, `src/viewer/boneMatcher.ts` | **`Orchestrator (Neon)`** *(Hydrogen for extra pose presets)* |
+| **P5** | Unified Look-At Cursor (Head + Eyes Together Across All 4 Games) | **Done** | **Medium** | `src/viewer/lookAtController.ts`, `src/viewer/endfieldFaceRig.ts` | **`Orchestrator (Neon)`** *(Hydrogen for Mongil bone patterns & sliders)* |
+| **P6** | Pulling & Mapping Additional Animations (WuWa, NTE, AKE, Mongil) | **Done (Incomplete)** — AKE/Mongil multi-clip pulling, Clip Picker UI, & `.glb` retargeting (incl. `.glb` → PMX) implemented; native WuWa/NTE animations not yet pulled/mapped and retargeting needs polish | **Medium–Hard** | `scripts/pull-ake.ts`, `scripts/pull-mongil.ts`, `src/viewer/gltfRetargeter.ts`, `src/viewer/humanoidBoneMap.ts`, `assets/motions/` | **`Gemini 4 Hydrogen`** *(puller/UI)* / **`Orchestrator (Neon)`** *(retargeting)* |
+| **P7** | Clothing Separation Assessment & External Skin / Outfit Loading | **Pending** | **Hard** | `src/viewer/`, `assets/variants/`, `gacha-model-editor`, [OUTFIT_MODDING_AND_BLENDER_MCP.md](docs/OUTFIT_MODDING_AND_BLENDER_MCP.md) | **`Gemini 4 Hydrogen`** *(inspector/importer/Blender MCP runs)* / **`Orchestrator (Neon)`** *(mesh/material swaps & `bpy` template)* |
+| **P8** | 3D Background Scenes, Environments, & Walking / Full Idle Mode | **Pending** | **Hardest** | `src/viewer/viewerEngine.ts`, `assets/scenes/`, `references/endfield-studio` | **`Orchestrator (Neon)`** *(Hydrogen for extra stage presets)* |
 
 ---
 

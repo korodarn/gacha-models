@@ -135,7 +135,14 @@ export function normalizeHumanoidBoneKey(name: string): string | null {
   if (lowerExact === "root" || lowerExact.endsWith("_root")) return "root";
 
   let stripped = trimmed.replace(/^mixamorig:/i, "");
-  stripped = stripped.replace(/^Bip001[\s_-]+/i, "");
+  if (/^Bip001/i.test(stripped)) {
+    stripped = stripped
+      .replace(/^Bip001[\s_-]*/i, "")
+      .replace(
+        /^([LR])(Clavicle|UpperArm|Forearm|Hand|Thigh|Calf|Foot|Toe\d*|Finger\d+)$/i,
+        "$1_$2"
+      );
+  }
   if (stripped === trimmed && /^[A-Za-z0-9]+[-_]/.test(trimmed)) {
     const maybe = trimmed.replace(/^[A-Za-z0-9]+[-_]/, "");
     if (/^(?:pelvis|spine|neck|head|l[-_]|r[-_])/i.test(maybe)) {

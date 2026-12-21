@@ -616,3 +616,21 @@ test("resolveMmdBoneNameForHumanoidKey and HUMANOID_PARENT_MAP cover PMX targets
     assert.equal(cur, "root", `Bone ${key} should terminate at root`);
   }
 });
+
+test("normalizeHumanoidBoneKey maps separator-less WuWa Bip001 bone names", () => {
+  assert.equal(normalizeHumanoidBoneKey("Bip001Pelvis"), "pelvis");
+  assert.equal(normalizeHumanoidBoneKey("Bip001Spine"), "spine");
+  assert.equal(normalizeHumanoidBoneKey("Bip001Spine1"), "spine1");
+  assert.equal(normalizeHumanoidBoneKey("Bip001Spine2"), "spine2");
+  assert.equal(normalizeHumanoidBoneKey("Bip001Neck"), "neck");
+  assert.equal(normalizeHumanoidBoneKey("Bip001Head"), "head");
+  assert.equal(normalizeHumanoidBoneKey("Bip001LClavicle"), "l_clavicle");
+  assert.equal(normalizeHumanoidBoneKey("Bip001LUpperArm"), "l_upperarm");
+  assert.equal(normalizeHumanoidBoneKey("Bip001LForearm"), "l_forearm");
+  assert.equal(normalizeHumanoidBoneKey("Bip001LHand"), "l_hand");
+  assert.equal(normalizeHumanoidBoneKey("Bip001LFinger01"), "l_finger01");
+  assert.equal(normalizeHumanoidBoneKey("Bip001RThigh"), "r_thigh");
+  assert.equal(normalizeHumanoidBoneKey("Bip001RCalf"), "r_calf");
+  assert.equal(normalizeHumanoidBoneKey("Bip001RFoot"), "r_foot");
+  assert.equal(normalizeHumanoidBoneKey("Bip001RToe0"), "r_toe0");
+});

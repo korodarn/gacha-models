@@ -13,6 +13,12 @@ dist/
 # Reference repos & local pulled/generated assets (keep assets/icon.svg tracked)
 references/
 tools/umodel/
+tools/aes/
+tools/dotnet/
+tools/CUE4Parse/
+tools/cue4-cli/bin/
+tools/cue4-cli/obj/
+tools/cue4-cli/*.so
 assets/catalog.json
 assets/originals/
 assets/variants/
