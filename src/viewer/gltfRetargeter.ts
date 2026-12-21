@@ -5,12 +5,19 @@ import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node } from "@babylonjs/core/node";
 import type { Scene } from "@babylonjs/core/scene";
-import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
+import { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
+import {
+  MmdBoneAnimationTrack,
+  MmdCameraAnimationTrack,
+  MmdPropertyAnimationTrack,
+} from "babylon-mmd/esm/Loader/Animation/mmdAnimationTrack";
 
 import type { CharacterCatalogEntry } from "../types/catalog";
 import {
   buildTargetBoneIndex,
+  HUMANOID_PARENT_MAP,
   normalizeHumanoidBoneKey,
+  resolveMmdBoneNameForHumanoidKey,
 } from "./humanoidBoneMap";
 
 export { buildTargetBoneIndex, normalizeHumanoidBoneKey };
@@ -139,58 +146,110 @@ function collectClipRestTransforms(
   scratchRoot.rotation.y = sourceGame === "mongil" ? -Math.PI / 2 : Math.PI;
   const prevParents = new Map<TransformNode, Node | null>();
   const topNodes: TransformNode[] = [];
+  const flatByKey = new Map<string, TransformNode>();
 
   for (const node of clipRootNodes) {
     if (node instanceof TransformNode && !node.parent) {
       prevParents.set(node, node.parent);
       node.parent = scratchRoot;
       topNodes.push(node);
+      const hk = normalizeHumanoidBoneKey(node.name);
+      if (hk && !flatByKey.has(hk)) {
+        flatByKey.set(hk, node);
+      }
     }
   }
 
-  scratchRoot.computeWorldMatrix(true);
+  // Detect flat legacy .glb clips where humanoid bones are direct siblings under root
+  let flatHumanoidRoots = 0;
+  for (const top of topNodes) {
+    const hk = normalizeHumanoidBoneKey(top.name);
+    if (hk && hk !== "root" && hk !== "bip001") {
+      flatHumanoidRoots++;
+    }
+  }
+  const isFlatSource = flatHumanoidRoots >= 2;
+
   const byName = new Map<string, { charRot: Quaternion; localRot: Quaternion }>();
   const tmpScale = new Vector3();
   const tmpPos = new Vector3();
-  let flatHumanoidRoots = 0;
 
-  const visit = (node: Node) => {
-    if (node instanceof TransformNode) {
-      node.computeWorldMatrix(true);
-      const charRot = Quaternion.Identity();
-      node.getWorldMatrix().decompose(tmpScale, charRot, tmpPos);
-      charRot.normalize();
-      const localRot = (
-        node.rotationQuaternion?.clone() ??
-        Quaternion.FromEulerVector(node.rotation)
-      ).normalize();
-      if (node.name && !byName.has(node.name)) {
-        byName.set(node.name, { charRot, localRot });
-      }
-      if (node.parent === scratchRoot) {
-        const hk = normalizeHumanoidBoneKey(node.name);
-        if (hk && hk !== "root" && hk !== "bip001") {
-          flatHumanoidRoots++;
+  try {
+    if (isFlatSource) {
+      for (const top of topNodes) {
+        const hk = normalizeHumanoidBoneKey(top.name);
+        if (!hk) continue;
+        let parentKey = HUMANOID_PARENT_MAP[hk];
+        let parentNode: TransformNode | undefined;
+        let guard = 0;
+        while (parentKey && guard++ < 12) {
+          const candidate = flatByKey.get(parentKey);
+          if (candidate && candidate !== top) {
+            parentNode = candidate;
+            break;
+          }
+          parentKey = HUMANOID_PARENT_MAP[parentKey];
+        }
+        if (parentNode) {
+          // Ensure no cycle before reparenting
+          let createsCycle = false;
+          let cur: Node | null = parentNode;
+          while (cur) {
+            if (cur === top) {
+              createsCycle = true;
+              break;
+            }
+            cur = cur.parent;
+          }
+          if (!createsCycle) {
+            top.parent = parentNode;
+          }
         }
       }
     }
-    for (const child of node.getChildren(undefined, true)) {
-      visit(child);
+
+    scratchRoot.computeWorldMatrix(true);
+
+    const visit = (node: Node) => {
+      if (node instanceof TransformNode) {
+        node.computeWorldMatrix(true);
+        const charRot = Quaternion.Identity();
+        node.getWorldMatrix().decompose(tmpScale, charRot, tmpPos);
+        charRot.normalize();
+        const localRot = (
+          node.rotationQuaternion?.clone() ??
+          Quaternion.FromEulerVector(node.rotation)
+        ).normalize();
+        if (node.name && !byName.has(node.name)) {
+          byName.set(node.name, { charRot, localRot });
+        }
+      }
+      for (const child of node.getChildren(undefined, true)) {
+        visit(child);
+      }
+    };
+
+    for (const top of topNodes) {
+      if (top.parent === scratchRoot) {
+        visit(top);
+      }
     }
-  };
-
-  for (const top of topNodes) {
-    visit(top);
+    // Catch any detached node just in case
+    for (const top of topNodes) {
+      if (top.name && !byName.has(top.name)) {
+        visit(top);
+      }
+    }
+  } finally {
+    for (const top of topNodes) {
+      top.parent = prevParents.get(top) ?? null;
+    }
+    scratchRoot.dispose(false, false);
   }
-
-  for (const top of topNodes) {
-    top.parent = prevParents.get(top) ?? null;
-  }
-  scratchRoot.dispose(false, false);
 
   return {
     byName,
-    isFlatSource: flatHumanoidRoots >= 2,
+    isFlatSource,
   };
 }
 
@@ -404,4 +463,180 @@ export function retargetMmdAnimationToGltf(options: {
   }
 
   return { group, matchedBones: matchedSet.size };
+}
+
+function sampleQuaternionKeys(
+  keys: readonly IAnimationKey[],
+  frame: number
+): Quaternion {
+  const n = keys.length;
+  if (n === 0) return Quaternion.Identity();
+  const asQuat = (v: unknown): Quaternion => {
+    const q = v as Quaternion;
+    return new Quaternion(q.x, q.y, q.z, q.w).normalize();
+  };
+  if (n === 1 || frame <= keys[0].frame) return asQuat(keys[0].value);
+  if (frame >= keys[n - 1].frame) return asQuat(keys[n - 1].value);
+
+  let lo = 0;
+  let hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (keys[mid].frame <= frame) lo = mid;
+    else hi = mid;
+  }
+  const kA = keys[lo];
+  const kB = keys[hi];
+  const span = kB.frame - kA.frame;
+  const t = span > 1e-6 ? Math.max(0, Math.min(1, (frame - kA.frame) / span)) : 0;
+  const qA = asQuat(kA.value);
+  const qB = asQuat(kB.value);
+  if (Quaternion.Dot(qA, qB) < 0) {
+    qB.scaleInPlace(-1);
+  }
+  return Quaternion.Slerp(qA, qB, t).normalize();
+}
+
+const MMD_FOOT_IK_CANDIDATES = [
+  "左足ＩＫ",
+  "右足ＩＫ",
+  "左つま先ＩＫ",
+  "右つま先ＩＫ",
+  "左足IK",
+  "右足IK",
+  "左つま先IK",
+  "右つま先IK",
+] as const;
+
+/**
+ * Retargets a glTF/GLB humanoid `AnimationGroup` (from AKE or Mongil) into a
+ * native `babylon-mmd` `MmdAnimation` so it runs cleanly on WuWa and NTE
+ * `.pmx`/`.bpmx` models under both `MmdRuntime` and `MmdWasmRuntime`.
+ */
+export function retargetGltfClipToMmdAnimation(options: {
+  scene: Scene;
+  srcGroup: AnimationGroup;
+  clipRootNodes: readonly Node[];
+  targetBoneNames: readonly string[];
+  sourceGame?: GameId;
+  name: string;
+}): { animation: MmdAnimation; matchedBones: number } {
+  const { scene, srcGroup, clipRootNodes, targetBoneNames, name } = options;
+  const resolvedSourceGame = options.sourceGame ?? detectClipSourceGame(srcGroup);
+  const srcRest = collectClipRestTransforms(scene, clipRootNodes, resolvedSourceGame);
+
+  const firstAnim = srcGroup.targetedAnimations[0]?.animation;
+  const fps = firstAnim?.framePerSecond && firstAnim.framePerSecond > 0
+    ? firstAnim.framePerSecond
+    : 30;
+  const durationSec = Math.max(0.05, (srcGroup.to - srcGroup.from) / fps);
+  const frameCount = Math.max(2, Math.min(18000, Math.round(durationSec * 30) + 1));
+
+  const sampledByKey = new Map<string, Quaternion[]>();
+
+  for (const ta of srcGroup.targetedAnimations) {
+    if (ta.animation.targetProperty !== "rotationQuaternion") continue;
+    const srcName = (ta.target as { name?: string } | null)?.name;
+    if (!srcName) continue;
+    const hKey = normalizeHumanoidBoneKey(srcName);
+    if (!hKey || hKey === "root" || hKey === "bip001") continue;
+    if (sampledByKey.has(hKey)) continue;
+
+    const srcInfo = srcRest.byName.get(srcName);
+    if (!srcInfo) continue;
+
+    const keys = ta.animation.getKeys();
+    if (keys.length === 0) continue;
+
+    // Conjugation yielding character-space delta quaternion (Identity at rest pose)
+    const qPre = srcInfo.charRot.multiply(Quaternion.Inverse(srcInfo.localRot));
+    const qPost = Quaternion.Inverse(srcInfo.charRot);
+
+    const sampled: Quaternion[] = new Array(frameCount);
+    let prevQ: Quaternion | null = null;
+    for (let f = 0; f < frameCount; f++) {
+      const srcFrame = srcGroup.from + (f / 30) * fps;
+      const qSrc = sampleQuaternionKeys(keys, srcFrame);
+      const qCharDelta = qPre.multiply(qSrc).multiply(qPost);
+      qCharDelta.normalize();
+      if (prevQ && Quaternion.Dot(qCharDelta, prevQ) < 0) {
+        qCharDelta.scaleInPlace(-1);
+      }
+      prevQ = qCharDelta;
+      sampled[f] = qCharDelta;
+    }
+
+    sampledByKey.set(hKey, sampled);
+  }
+
+  // Merge spine1 + spine2 into MMD's 2-bone spine (上半身 + 上半身2)
+  const spine1 = sampledByKey.get("spine1");
+  const spine2 = sampledByKey.get("spine2");
+  if (spine1 && spine2) {
+    const combined: Quaternion[] = new Array(frameCount);
+    let prevQ: Quaternion | null = null;
+    for (let f = 0; f < frameCount; f++) {
+      const q = spine1[f].multiply(spine2[f]);
+      q.normalize();
+      if (prevQ && Quaternion.Dot(q, prevQ) < 0) {
+        q.scaleInPlace(-1);
+      }
+      prevQ = q;
+      combined[f] = q;
+    }
+    sampledByKey.set("spine2", combined);
+    sampledByKey.delete("spine1");
+  } else if (spine1 && !spine2) {
+    sampledByKey.set("spine2", spine1);
+    sampledByKey.delete("spine1");
+  }
+
+  const targetBoneSet = new Set(targetBoneNames);
+  const usedMmdBones = new Set<string>();
+  const boneTracks: MmdBoneAnimationTrack[] = [];
+
+  for (const [hKey, quats] of sampledByKey) {
+    const mmdBoneName = resolveMmdBoneNameForHumanoidKey(hKey, targetBoneSet);
+    if (!mmdBoneName || usedMmdBones.has(mmdBoneName)) continue;
+    usedMmdBones.add(mmdBoneName);
+
+    const track = new MmdBoneAnimationTrack(mmdBoneName, frameCount);
+    for (let f = 0; f < frameCount; f++) {
+      track.frameNumbers[f] = f;
+      const q = quats[f];
+      const base = f * 4;
+      track.rotations[base + 0] = q.x;
+      track.rotations[base + 1] = q.y;
+      track.rotations[base + 2] = q.z;
+      track.rotations[base + 3] = q.w;
+      track.rotationInterpolations[base + 0] = 20;
+      track.rotationInterpolations[base + 1] = 107;
+      track.rotationInterpolations[base + 2] = 20;
+      track.rotationInterpolations[base + 3] = 107;
+      track.physicsToggles[f] = 1;
+    }
+    boneTracks.push(track);
+  }
+
+  // Disable Foot IK so retargeted FK thigh/calf/foot rotations animate freely
+  const presentIkBones = MMD_FOOT_IK_CANDIDATES.filter((ik) =>
+    targetBoneSet.has(ik)
+  );
+  const propertyTrack = new MmdPropertyAnimationTrack(1, presentIkBones);
+  propertyTrack.frameNumbers[0] = 0;
+  propertyTrack.visibles[0] = 1;
+  for (let i = 0; i < presentIkBones.length; i++) {
+    propertyTrack.getIkState(i)[0] = 0;
+  }
+
+  const cameraTrack = new MmdCameraAnimationTrack(0);
+  const animation = new MmdAnimation(
+    name,
+    boneTracks,
+    [],
+    [],
+    propertyTrack,
+    cameraTrack
+  );
+  return { animation, matchedBones: boneTracks.length };
 }

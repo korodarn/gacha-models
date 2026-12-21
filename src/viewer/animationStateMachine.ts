@@ -95,6 +95,7 @@ export class AnimationStateMachine {
   private _reactionDecayRate = 14;
   private _proceduralBlend = 1;
   private _proceduralBlendRate = 10;
+  private _wasCustomMotion = false;
 
   public constructor(
     idleController: ProceduralIdleController,
@@ -173,6 +174,7 @@ export class AnimationStateMachine {
     this._reactionBlend = 0;
     this._speakingBlend = 0;
     this._speakingAmplitude = 0;
+    this._wasCustomMotion = false;
 
     this._idle.attach(model, availableMorphs);
     this._lookAt.attach(model, rootMesh);
@@ -406,7 +408,18 @@ export class AnimationStateMachine {
     const speakingPose = this._computeSpeakingPose(dt, hasCustomMotion);
 
     // 4. Compose & cross-fade bones
-    if (!hasCustomMotion || this._proceduralBlend > 0.01) {
+    if (hasCustomMotion) {
+      if (!this._wasCustomMotion) {
+        const identity = Quaternion.Identity();
+        for (const [, bone] of this._bones) {
+          bone.linkedBone.setRotationQuaternion(identity, Space.LOCAL);
+        }
+        this._blendedBones.clear();
+        this._proceduralBlend = 0;
+        this._wasCustomMotion = true;
+      }
+    } else {
+      this._wasCustomMotion = false;
       const blendAlpha = 1 - Math.exp(-14 * dt);
       const identity = Quaternion.Identity();
 
@@ -460,9 +473,7 @@ export class AnimationStateMachine {
         const next = Quaternion.Slerp(prev, targetQuat, blendAlpha);
         this._blendedBones.set(role, next);
 
-        if (!hasCustomMotion) {
-          bone.linkedBone.setRotationQuaternion(next, Space.LOCAL);
-        }
+        bone.linkedBone.setRotationQuaternion(next, Space.LOCAL);
       }
     }
 

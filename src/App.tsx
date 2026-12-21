@@ -2274,11 +2274,9 @@ export function App() {
 
               const filteredCharClips = charClips.filter(matchesFilter);
               const filteredShared = motionsIndex.shared.filter(matchesFilter);
-              const filteredCross = isGltf
-                ? motionsIndex.retargetableGlb
-                    .filter((c) => c.characterId !== charId)
-                    .filter(matchesFilter)
-                : [];
+              const filteredCross = motionsIndex.retargetableGlb
+                .filter((c) => c.characterId !== charId)
+                .filter(matchesFilter);
 
               return (
                 <div className="morph-panel">
@@ -2331,7 +2329,9 @@ export function App() {
                   </div>
                   {filteredCharClips.length === 0 ? (
                     <div className="aux-empty">
-                      No pulled clips for {activeInfo.entry.name} match the filter.
+                      {!isGltf
+                        ? "WuWa & NTE upstream repos ship models only (no bundled clips). Play retargeted AKE/Mongil .glb clips below, or drop .vmd / .bvmd / .glb files onto the viewport."
+                        : `No pulled clips for ${activeInfo.entry.name} match the filter.`}
                     </div>
                   ) : (
                     <div className="clip-list">
@@ -2378,40 +2378,36 @@ export function App() {
                     </div>
                   )}
 
-                  {isGltf && (
-                    <>
-                      <div className="shader-subhead">
-                        Cross-Model Retarget Clips ({filteredCross.length})
-                      </div>
-                      {filteredCross.length === 0 ? (
-                        <div className="aux-empty">
-                          No other pulled .glb character clips match.
-                        </div>
-                      ) : (
-                        <div className="clip-list">
-                          {filteredCross.map((clip) => (
-                            <button
-                              key={clip.clipId}
-                              type="button"
-                              className={`clip-row ${activeClipId === clip.clipId ? "active" : ""}`}
-                              onClick={() => void handlePlayCatalogClip(clip)}
-                            >
-                              <span className="clip-name">
-                                {clip.name}
-                                <span className="clip-source-sub">
-                                  {" "}
-                                  · {clip.sourceGame?.toUpperCase()}{" "}
-                                  {clip.characterName ?? ""}
-                                </span>
-                              </span>
-                              <span className={`clip-badge cat-${clip.category}`}>
-                                {clip.category}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </>
+                  <div className="shader-subhead">
+                    Cross-Model Retarget Clips ({filteredCross.length})
+                  </div>
+                  {filteredCross.length === 0 ? (
+                    <div className="aux-empty">
+                      No other pulled .glb character clips match.
+                    </div>
+                  ) : (
+                    <div className="clip-list">
+                      {filteredCross.map((clip) => (
+                        <button
+                          key={clip.clipId}
+                          type="button"
+                          className={`clip-row ${activeClipId === clip.clipId ? "active" : ""}`}
+                          onClick={() => void handlePlayCatalogClip(clip)}
+                        >
+                          <span className="clip-name">
+                            {clip.name}
+                            <span className="clip-source-sub">
+                              {" "}
+                              · {clip.sourceGame?.toUpperCase()}{" "}
+                              {clip.characterName ?? ""}
+                            </span>
+                          </span>
+                          <span className={`clip-badge cat-${clip.category}`}>
+                            {clip.category}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
               );

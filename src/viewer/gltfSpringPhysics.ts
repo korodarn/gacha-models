@@ -12,6 +12,8 @@ interface SpringBoneItem {
   chainGain: number;
   isBust: boolean;
   restQuat: Quaternion;
+  savedBaseQuat: Quaternion;
+  hasAppliedAdditive: boolean;
 }
 
 function estimateChainGain(name: string): number {
@@ -77,6 +79,8 @@ export class GltfSpringPhysics {
         chainGain: estimateChainGain(node.name),
         isBust: BUST_BONE_RE.test(node.name),
         restQuat: rq,
+        savedBaseQuat: rq.clone(),
+        hasAppliedAdditive: false,
       });
     }
   }
@@ -85,9 +89,28 @@ export class GltfSpringPhysics {
     return this._bones.length;
   }
 
+  public restoreBeforeAnimation(): void {
+    for (const item of this._bones) {
+      if (!item.hasAppliedAdditive) continue;
+      if (!item.node.rotationQuaternion) {
+        item.node.rotationQuaternion = item.savedBaseQuat.clone();
+      } else {
+        item.node.rotationQuaternion.copyFrom(item.savedBaseQuat);
+      }
+      item.hasAppliedAdditive = false;
+    }
+  }
+
+  public clearSavedBase(): void {
+    for (const item of this._bones) {
+      item.hasAppliedAdditive = false;
+    }
+  }
+
   public setEnabled(enabled: boolean): void {
     this._enabled = enabled;
     if (!enabled) {
+      this.restoreBeforeAnimation();
       this._swayX = 0;
       this._swayZ = 0;
       this._velX = 0;
@@ -104,7 +127,7 @@ export class GltfSpringPhysics {
    * Steps spring integration and applies additive inertia sway onto each
    * secondary bone's current (post-animation) rotationQuaternion.
    */
-  public stepAndApply(dtSec: number, hasAnimatedBase: boolean): void {
+  public stepAndApply(dtSec: number): void {
     if (!this._enabled || this._bones.length === 0) return;
 
     const dt = Math.min(Math.max(dtSec, 0.001), 0.05);
@@ -203,11 +226,9 @@ export class GltfSpringPhysics {
       if (!item.node.rotationQuaternion) {
         item.node.rotationQuaternion = item.restQuat.clone();
       }
-      if (!hasAnimatedBase) {
-        item.restQuat.multiplyToRef(this._tmpSwayQuat, item.node.rotationQuaternion);
-      } else {
-        item.node.rotationQuaternion.multiplyInPlace(this._tmpSwayQuat);
-      }
+      item.savedBaseQuat.copyFrom(item.node.rotationQuaternion);
+      item.node.rotationQuaternion.multiplyInPlace(this._tmpSwayQuat);
+      item.hasAppliedAdditive = true;
     }
   }
 }

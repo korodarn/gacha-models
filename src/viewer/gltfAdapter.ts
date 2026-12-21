@@ -97,7 +97,9 @@ function computeLocalBounds(
 
 interface AdditiveBoneWrapper {
   rigBone: CharacterRigBone;
-  applyPostAnimation(hasAnimatedBase: boolean): void;
+  restoreBeforeAnimation(): void;
+  clearSavedBase(): void;
+  applyPostAnimation(hasClipOrBasePose: boolean): void;
 }
 
 function isNearIdentity(q: Quaternion): boolean {
@@ -133,7 +135,9 @@ function createBoneWrapper(
   const tmpDecPos = new Vector3();
   const unitScale = Vector3.One();
   const pendingAdditive = Quaternion.Identity();
+  const savedBaseQuat = restQuat.clone();
   let hasPending = false;
+  let hasAppliedAdditive = false;
 
   const rigBone: CharacterRigBone = {
     name: bone.name,
@@ -162,9 +166,25 @@ function createBoneWrapper(
 
   return {
     rigBone,
-    applyPostAnimation(hasAnimatedBase: boolean): void {
+    restoreBeforeAnimation(): void {
+      if (!hasAppliedAdditive) return;
+      if (linkedTn) {
+        if (!linkedTn.rotationQuaternion) {
+          linkedTn.rotationQuaternion = savedBaseQuat.clone();
+        } else {
+          linkedTn.rotationQuaternion.copyFrom(savedBaseQuat);
+        }
+      } else {
+        bone.setRotationQuaternion(savedBaseQuat);
+      }
+      hasAppliedAdditive = false;
+    },
+    clearSavedBase(): void {
+      hasAppliedAdditive = false;
+    },
+    applyPostAnimation(hasClipOrBasePose: boolean): void {
       if (!hasPending) {
-        if (!hasAnimatedBase) {
+        if (!hasClipOrBasePose) {
           if (linkedTn) {
             if (!linkedTn.rotationQuaternion) {
               linkedTn.rotationQuaternion = restQuat.clone();
@@ -181,15 +201,18 @@ function createBoneWrapper(
         if (!linkedTn.rotationQuaternion) {
           linkedTn.rotationQuaternion = restQuat.clone();
         }
-        if (hasAnimatedBase) {
+        savedBaseQuat.copyFrom(linkedTn.rotationQuaternion);
+        if (hasClipOrBasePose) {
           linkedTn.rotationQuaternion.multiplyInPlace(pendingAdditive);
         } else {
           restQuat.multiplyToRef(pendingAdditive, linkedTn.rotationQuaternion);
         }
       } else {
+        savedBaseQuat.copyFrom(bone.rotationQuaternion ?? restQuat);
         restQuat.multiplyToRef(pendingAdditive, tmpRot);
         bone.setRotationQuaternion(tmpRot);
       }
+      hasAppliedAdditive = true;
     },
   };
 }
@@ -213,7 +236,9 @@ function createTransformNodeBoneWrapper(
   const tmpDecPos = new Vector3();
   const unitScale = Vector3.One();
   const pendingAdditive = Quaternion.Identity();
+  const savedBaseQuat = restQuat.clone();
   let hasPending = false;
+  let hasAppliedAdditive = false;
 
   const rigBone: CharacterRigBone = {
     name: node.name,
@@ -236,21 +261,35 @@ function createTransformNodeBoneWrapper(
 
   return {
     rigBone,
-    applyPostAnimation(hasAnimatedBase: boolean): void {
+    restoreBeforeAnimation(): void {
+      if (!hasAppliedAdditive) return;
+      if (!node.rotationQuaternion) {
+        node.rotationQuaternion = savedBaseQuat.clone();
+      } else {
+        node.rotationQuaternion.copyFrom(savedBaseQuat);
+      }
+      hasAppliedAdditive = false;
+    },
+    clearSavedBase(): void {
+      hasAppliedAdditive = false;
+    },
+    applyPostAnimation(hasClipOrBasePose: boolean): void {
       if (!node.rotationQuaternion) {
         node.rotationQuaternion = restQuat.clone();
       }
       if (!hasPending) {
-        if (!hasAnimatedBase) {
+        if (!hasClipOrBasePose) {
           node.rotationQuaternion.copyFrom(restQuat);
         }
         return;
       }
-      if (hasAnimatedBase) {
+      savedBaseQuat.copyFrom(node.rotationQuaternion);
+      if (hasClipOrBasePose) {
         node.rotationQuaternion.multiplyInPlace(pendingAdditive);
       } else {
         restQuat.multiplyToRef(pendingAdditive, node.rotationQuaternion);
       }
+      hasAppliedAdditive = true;
     },
   };
 }
@@ -265,6 +304,7 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   private readonly _container: AssetContainer;
   private readonly _extraDisposables: Array<{ dispose(): void }>;
   private readonly _springPhysics: GltfSpringPhysics;
+  private readonly _boneWrappers: readonly AdditiveBoneWrapper[];
   private readonly _restSnapshot: GltfSkeletonRestSnapshot;
   private readonly _faceBoneSet: ReadonlySet<string>;
   private _defaultIdleGroup: AnimationGroup | null;
@@ -273,7 +313,6 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   private _customName: string | null = null;
   private _customLoop = true;
   private _customSpeed = 1.0;
-  private _customPaused = false;
   private readonly _materials: Material[];
   private readonly _toonPlugins: GltfToonMaterialPlugin[];
   private readonly _rigModel: CharacterRigModel;
@@ -290,6 +329,7 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     container: AssetContainer,
     extraDisposables: Array<{ dispose(): void }>,
     springPhysics: GltfSpringPhysics,
+    boneWrappers: readonly AdditiveBoneWrapper[],
     restSnapshot: GltfSkeletonRestSnapshot,
     faceBoneSet: ReadonlySet<string>,
     defaultIdleGroup: AnimationGroup | null,
@@ -308,6 +348,7 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     this._container = container;
     this._extraDisposables = extraDisposables;
     this._springPhysics = springPhysics;
+    this._boneWrappers = boneWrappers;
     this._restSnapshot = restSnapshot;
     this._faceBoneSet = faceBoneSet;
     this._defaultIdleGroup = defaultIdleGroup;
@@ -387,10 +428,24 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   }
 
   public hasActiveAnimation(): boolean {
-    if (this._activeCustomGroup) {
-      return this._activeCustomGroup.isPlaying || !this._customPaused;
+    if (this._activeCustomGroup !== null) {
+      return true;
     }
     return Boolean(this._defaultIdleGroup && this._defaultIdleGroup.isPlaying);
+  }
+
+  private _restorePreAnimationAdditive(): void {
+    this._springPhysics.restoreBeforeAnimation();
+    for (const wrapper of this._boneWrappers) {
+      wrapper.restoreBeforeAnimation();
+    }
+  }
+
+  private _clearPreAnimationSavedBase(): void {
+    this._springPhysics.clearSavedBase();
+    for (const wrapper of this._boneWrappers) {
+      wrapper.clearSavedBase();
+    }
   }
 
   public hasCustomClipActive(): boolean {
@@ -414,12 +469,12 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     }
     this._disposeCustomClipOnly();
     restoreGltfRestPose(this._restSnapshot, this._faceBoneSet);
+    this._clearPreAnimationSavedBase();
 
     this._activeCustomGroup = group;
     this._activeCustomContainer = container;
     this._customName = displayName;
     this._customLoop = loop;
-    this._customPaused = false;
     group.speedRatio = this._customSpeed;
     group.start(loop, this._customSpeed);
     return this.getClipPlaybackState();
@@ -436,7 +491,6 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
       this._activeCustomContainer = null;
     }
     this._customName = null;
-    this._customPaused = false;
   }
 
   public async playGltfClipFromUrl(
@@ -570,6 +624,7 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     if (!this._activeCustomGroup) return;
     this._disposeCustomClipOnly();
     restoreGltfRestPose(this._restSnapshot, this._faceBoneSet);
+    this._clearPreAnimationSavedBase();
     if (restoreDefaultIdle && this._defaultIdleGroup && !this._disposed) {
       this._defaultIdleGroup.start(true, 1.0);
     }
@@ -580,9 +635,8 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
     if (!group) return;
     if (group.isPlaying) {
       group.pause();
-      this._customPaused = true;
     } else {
-      this._customPaused = false;
+      this._restorePreAnimationAdditive();
       group.play(this._customLoop);
       group.speedRatio = this._customSpeed;
     }
@@ -591,11 +645,18 @@ class GltfCharacterHandle implements LoadedCharacterHandle {
   public seekClip(timeSeconds: number): void {
     const group = this._activeCustomGroup;
     if (!group) return;
+    this._restorePreAnimationAdditive();
     const fps = this._getActiveGroupFps(group);
     const duration = Math.max(0, (group.to - group.from) / fps);
     const clampedSec = Math.max(0, Math.min(duration, timeSeconds));
     const frame = group.from + clampedSec * fps;
-    group.goToFrame(frame);
+    if (!group.isStarted) {
+      group.start(this._customLoop, this._customSpeed);
+      group.goToFrame(frame);
+      group.pause();
+    } else {
+      group.goToFrame(frame);
+    }
   }
 
   public setClipSpeed(speed: number): void {
@@ -1054,6 +1115,18 @@ export class GltfCharacterAdapter implements CharacterAdapter {
 
       // Construct handle early so afterAnimObserver can query dynamic animation state
       let handleRef: GltfCharacterHandle | null = null;
+      const beforeAnimObserver = scene.onBeforeAnimationsObservable.add(() => {
+        springPhysics.restoreBeforeAnimation();
+        for (const wrapper of boneWrappers) {
+          wrapper.restoreBeforeAnimation();
+        }
+      });
+      extraDisposables.push({
+        dispose: () => {
+          scene.onBeforeAnimationsObservable.remove(beforeAnimObserver);
+        },
+      });
+
       let lastPostAnimMs = performance.now();
       const afterAnimObserver = scene.onAfterAnimationsObservable.add(() => {
         const now = performance.now();
@@ -1078,7 +1151,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         }
         faceRig?.reapplyPose();
         boneFacialMorphs?.reapplyPose();
-        springPhysics.stepAndApply(dtSec, hasAnimBase);
+        springPhysics.stepAndApply(dtSec);
       });
       extraDisposables.push({
         dispose: () => {
@@ -1137,6 +1210,7 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         container,
         extraDisposables,
         springPhysics,
+        boneWrappers,
         restSnapshot,
         faceBoneSet,
         defaultIdleGroup,

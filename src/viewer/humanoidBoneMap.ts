@@ -177,3 +177,135 @@ export function buildTargetBoneIndex(
   }
   return index;
 }
+
+/**
+ * Canonical humanoid parent chain used to reconstruct hierarchy when reading
+ * rest transforms from flat legacy `.glb` clips (e.g., pre-P6 Mongil `idle.glb`).
+ */
+export const HUMANOID_PARENT_MAP: Record<string, string> = {
+  bip001: "root",
+  pelvis: "bip001",
+  spine: "pelvis",
+  spine1: "spine",
+  spine2: "spine1",
+  neck: "spine2",
+  head: "neck",
+  l_clavicle: "spine2",
+  l_upperarm: "l_clavicle",
+  l_forearm: "l_upperarm",
+  l_hand: "l_forearm",
+  l_finger0: "l_hand",
+  l_finger01: "l_finger0",
+  l_finger02: "l_finger01",
+  l_finger1: "l_hand",
+  l_finger11: "l_finger1",
+  l_finger12: "l_finger11",
+  l_finger2: "l_hand",
+  l_finger21: "l_finger2",
+  l_finger22: "l_finger21",
+  l_finger3: "l_hand",
+  l_finger31: "l_finger3",
+  l_finger32: "l_finger31",
+  l_finger4: "l_hand",
+  l_finger41: "l_finger4",
+  l_finger42: "l_finger41",
+  r_clavicle: "spine2",
+  r_upperarm: "r_clavicle",
+  r_forearm: "r_upperarm",
+  r_hand: "r_forearm",
+  r_finger0: "r_hand",
+  r_finger01: "r_finger0",
+  r_finger02: "r_finger01",
+  r_finger1: "r_hand",
+  r_finger11: "r_finger1",
+  r_finger12: "r_finger11",
+  r_finger2: "r_hand",
+  r_finger21: "r_finger2",
+  r_finger22: "r_finger21",
+  r_finger3: "r_hand",
+  r_finger31: "r_finger3",
+  r_finger32: "r_finger31",
+  r_finger4: "r_hand",
+  r_finger41: "r_finger4",
+  r_finger42: "r_finger41",
+  l_thigh: "pelvis",
+  l_calf: "l_thigh",
+  l_foot: "l_calf",
+  l_toe0: "l_foot",
+  r_thigh: "pelvis",
+  r_calf: "r_thigh",
+  r_foot: "r_calf",
+  r_toe0: "r_foot",
+};
+
+/**
+ * Reverse mapping from canonical humanoid keys to MMD PMX bone candidates.
+ * `pelvis` prefers `センター` / `グルーブ` so hip rotation carries the whole body.
+ */
+export const HUMANOID_KEY_TO_MMD_CANDIDATES: Record<string, readonly string[]> = {
+  pelvis: ["センター", "グルーブ", "下半身"],
+  spine: ["上半身"],
+  spine2: ["上半身2", "上半身"],
+  neck: ["首"],
+  head: ["頭"],
+  l_clavicle: ["左肩"],
+  l_upperarm: ["左腕"],
+  l_forearm: ["左ひじ"],
+  l_hand: ["左手首"],
+  l_finger0: ["左親指０"],
+  l_finger01: ["左親指１"],
+  l_finger02: ["左親指２"],
+  l_finger1: ["左人指１"],
+  l_finger11: ["左人指２"],
+  l_finger12: ["左人指３"],
+  l_finger2: ["左中指１"],
+  l_finger21: ["左中指２"],
+  l_finger22: ["左中指３"],
+  l_finger3: ["左薬指１"],
+  l_finger31: ["左薬指２"],
+  l_finger32: ["左薬指３"],
+  l_finger4: ["左小指１"],
+  l_finger41: ["左小指２"],
+  l_finger42: ["左小指３"],
+  r_clavicle: ["右肩"],
+  r_upperarm: ["右腕"],
+  r_forearm: ["右ひじ"],
+  r_hand: ["右手首"],
+  r_finger0: ["右親指０"],
+  r_finger01: ["右親指１"],
+  r_finger02: ["右親指２"],
+  r_finger1: ["右人指１"],
+  r_finger11: ["右人指２"],
+  r_finger12: ["右人指３"],
+  r_finger2: ["右中指１"],
+  r_finger21: ["右中指２"],
+  r_finger22: ["右中指３"],
+  r_finger3: ["右薬指１"],
+  r_finger31: ["右薬指２"],
+  r_finger32: ["右薬指３"],
+  r_finger4: ["右小指１"],
+  r_finger41: ["右小指２"],
+  r_finger42: ["右小指３"],
+  l_thigh: ["左足"],
+  l_calf: ["左ひざ"],
+  l_foot: ["左足首"],
+  l_toe0: ["左つま先"],
+  r_thigh: ["右足"],
+  r_calf: ["右ひざ"],
+  r_foot: ["右足首"],
+  r_toe0: ["右つま先"],
+};
+
+export function resolveMmdBoneNameForHumanoidKey(
+  key: string,
+  targetBoneNames: ReadonlySet<string>
+): string | null {
+  const candidates = HUMANOID_KEY_TO_MMD_CANDIDATES[key];
+  if (!candidates) return null;
+  for (const candidate of candidates) {
+    if (targetBoneNames.has(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}

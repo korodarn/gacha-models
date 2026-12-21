@@ -9,7 +9,11 @@ import {
   buildBaseCharacterGroups,
   filterCharacterGroups,
 } from "../src/viewer/catalogFilter.ts";
-import { normalizeHumanoidBoneKey } from "../src/viewer/humanoidBoneMap.ts";
+import {
+  HUMANOID_PARENT_MAP,
+  normalizeHumanoidBoneKey,
+  resolveMmdBoneNameForHumanoidKey,
+} from "../src/viewer/humanoidBoneMap.ts";
 import {
   classifyClipCategory,
   selectCategorizedClips,
@@ -576,4 +580,39 @@ test("convertPsaToGlb reconstructs parent hierarchy and bind transforms from res
   assert.deepEqual(doc.scenes[0].nodes, [0]);
   assert.deepEqual(doc.nodes[0].children, [1]);
   assert.deepEqual(doc.nodes[1].children, [2]);
+});
+
+test("resolveMmdBoneNameForHumanoidKey and HUMANOID_PARENT_MAP cover PMX targets and stay acyclic", () => {
+  const fullPmx = new Set([
+    "センター",
+    "下半身",
+    "上半身",
+    "上半身2",
+    "首",
+    "頭",
+    "左腕",
+    "右ひざ",
+    "左親指１",
+  ]);
+  assert.equal(resolveMmdBoneNameForHumanoidKey("pelvis", fullPmx), "センター");
+  assert.equal(resolveMmdBoneNameForHumanoidKey("spine", fullPmx), "上半身");
+  assert.equal(resolveMmdBoneNameForHumanoidKey("spine2", fullPmx), "上半身2");
+  assert.equal(resolveMmdBoneNameForHumanoidKey("l_upperarm", fullPmx), "左腕");
+  assert.equal(resolveMmdBoneNameForHumanoidKey("r_calf", fullPmx), "右ひざ");
+  assert.equal(resolveMmdBoneNameForHumanoidKey("l_finger01", fullPmx), "左親指１");
+
+  const withoutCenter = new Set(["下半身", "上半身"]);
+  assert.equal(resolveMmdBoneNameForHumanoidKey("pelvis", withoutCenter), "下半身");
+
+  // Verify HUMANOID_PARENT_MAP is acyclic and reaches "root" for every entry
+  for (const key of Object.keys(HUMANOID_PARENT_MAP)) {
+    const visited = new Set<string>();
+    let cur: string | undefined = key;
+    while (cur && cur !== "root") {
+      assert.ok(!visited.has(cur), `Cycle detected in HUMANOID_PARENT_MAP at ${cur}`);
+      visited.add(cur);
+      cur = HUMANOID_PARENT_MAP[cur];
+    }
+    assert.equal(cur, "root", `Bone ${key} should terminate at root`);
+  }
 });

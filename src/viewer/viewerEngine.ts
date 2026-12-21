@@ -5,6 +5,7 @@ import { Engine } from "@babylonjs/core/Engines/engine";
 import { PointerEventTypes, type PointerInfoPre } from "@babylonjs/core/Events/pointerEvents";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
+import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
 import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
@@ -51,6 +52,7 @@ import { HitboxManager } from "./hitboxManager";
 import type { LipSyncSnapshot, SpeakingInput } from "./lipSyncController";
 import { LookAtController } from "./lookAtController";
 import { GltfCharacterAdapter } from "./gltfAdapter";
+import { retargetGltfClipToMmdAnimation } from "./gltfRetargeter";
 import { MmdCharacterAdapter, registerMmdEngineHooks } from "./mmdAdapter";
 import { ProceduralIdleController } from "./proceduralIdle";
 import type {
@@ -1223,6 +1225,83 @@ export class ViewerEngine {
     this._emitMotionState(true);
   }
 
+  private async _loadGltfClipForMmdModel(
+    source: { url: string } | { file: File },
+    displayName: string,
+    options?: {
+      loop?: boolean;
+      blendMs?: number;
+      sourceGame?: CharacterCatalogEntry["game"];
+    }
+  ): Promise<MotionPlaybackState> {
+    if (!this._mmdModel || !this._activeCharacter) {
+      throw new Error("No active MMD model loaded for .glb retargeting.");
+    }
+
+    let objUrl: string | null = null;
+    let clipContainer;
+    try {
+      if ("file" in source) {
+        objUrl = URL.createObjectURL(source.file);
+        clipContainer = await LoadAssetContainerAsync(objUrl, this._scene, {
+          pluginExtension: ".glb",
+        });
+      } else {
+        const slashIdx = source.url.lastIndexOf("/");
+        const rootUrl = slashIdx >= 0 ? source.url.slice(0, slashIdx + 1) : "";
+        const fileName = slashIdx >= 0 ? source.url.slice(slashIdx + 1) : source.url;
+        clipContainer = await LoadAssetContainerAsync(fileName, this._scene, {
+          rootUrl,
+        });
+      }
+    } finally {
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    }
+
+    let animation: MmdAnimation;
+    let matchedBones = 0;
+    try {
+      if (this._disposed || !this._mmdModel || !this._activeCharacter) {
+        throw new Error("Character changed while loading .glb clip.");
+      }
+      const srcGroup = clipContainer.animationGroups[0];
+      if (!srcGroup) {
+        throw new Error(`No animation found inside ${displayName}.`);
+      }
+      const res = retargetGltfClipToMmdAnimation({
+        scene: this._scene,
+        srcGroup,
+        clipRootNodes: clipContainer.rootNodes,
+        targetBoneNames: this._activeCharacter.getBoneNames(),
+        sourceGame: options?.sourceGame,
+        name: displayName,
+      });
+      srcGroup.stop();
+      animation = res.animation;
+      matchedBones = res.matchedBones;
+    } finally {
+      clipContainer.dispose();
+    }
+
+    if (matchedBones === 0) {
+      throw new Error(
+        `Clip "${displayName}" matched 0 humanoid bones on ${this._activeCharacter.entry.name}.`
+      );
+    }
+
+    this._loadedAnimation = animation;
+    this._loadedAnimationName = displayName;
+    this._userPaused = false;
+    this._motionLoop = options?.loop ?? true;
+    this._stateMachine.setProceduralBlendMs(options?.blendMs);
+    this._bindAnimationToModel(animation);
+    await this._mmdRuntime.seekAnimation(0, true);
+    await this._mmdRuntime.playAnimation();
+    this._emitMotionState(true);
+    this._emitCompanionState(true);
+    return this.getMotionPlaybackState();
+  }
+
   public async loadMotionFiles(files: File[]): Promise<void> {
     if (this._disposed || files.length === 0) return;
 
@@ -1231,17 +1310,22 @@ export class ViewerEngine {
     const vmdFiles = files.filter((f) => f.name.toLowerCase().endsWith(".vmd"));
 
     if (glbFile) {
-      if (!this._activeCharacter?.playGltfClipFromFile) {
-        throw new Error(
-          "Playing .glb clips requires a glTF/GLB character (AKE or Mongil)."
-        );
+      if (this._activeCharacter?.playGltfClipFromFile) {
+        this._clearMmdMotionOnly();
+        this._stateMachine.setProceduralBlendMs(undefined);
+        await this._activeCharacter.playGltfClipFromFile(glbFile);
+        this._emitMotionState(true);
+        this._emitCompanionState(true);
+        return;
       }
-      this._clearMmdMotionOnly();
-      this._stateMachine.setProceduralBlendMs(undefined);
-      await this._activeCharacter.playGltfClipFromFile(glbFile);
-      this._emitMotionState(true);
-      this._emitCompanionState(true);
-      return;
+      if (this._mmdModel) {
+        const displayName = glbFile.name.replace(/\.(?:glb|gltf)$/i, "");
+        await this._loadGltfClipForMmdModel({ file: glbFile }, displayName, {
+          loop: this._motionLoop,
+        });
+        return;
+      }
+      throw new Error("No compatible character loaded for .glb animation clip.");
     }
 
     let animation: MmdAnimation;
@@ -1304,25 +1388,30 @@ export class ViewerEngine {
     }
 
     if (format === "glb") {
-      if (!this._activeCharacter?.playGltfClipFromUrl) {
-        throw new Error(
-          "Playing .glb clips requires a glTF/GLB character (AKE or Mongil)."
+      if (this._activeCharacter?.playGltfClipFromUrl) {
+        this._clearMmdMotionOnly();
+        this._stateMachine.setProceduralBlendMs(options?.blendMs);
+        const state = await this._activeCharacter.playGltfClipFromUrl(
+          url,
+          displayName,
+          {
+            loop: options?.loop ?? true,
+            sourceGame: options?.sourceGame,
+            sourceCharacterId: options?.sourceCharacterId,
+          }
         );
+        this._emitMotionState(true);
+        this._emitCompanionState(true);
+        return state;
       }
-      this._clearMmdMotionOnly();
-      this._stateMachine.setProceduralBlendMs(options?.blendMs);
-      const state = await this._activeCharacter.playGltfClipFromUrl(
-        url,
-        displayName,
-        {
+      if (this._mmdModel) {
+        return this._loadGltfClipForMmdModel({ url }, displayName, {
           loop: options?.loop ?? true,
+          blendMs: options?.blendMs,
           sourceGame: options?.sourceGame,
-          sourceCharacterId: options?.sourceCharacterId,
-        }
-      );
-      this._emitMotionState(true);
-      this._emitCompanionState(true);
-      return state;
+        });
+      }
+      throw new Error("No compatible character loaded for .glb animation clip.");
     }
 
     const response = await fetch(url);
