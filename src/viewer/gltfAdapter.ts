@@ -55,6 +55,23 @@ function isEndfieldShadowMaskMaterial(mat: Material | null | undefined): boolean
   return /^t_actor_common_(?:eyeshadow|hairshadow)/i.test(texName);
 }
 
+function isGltfNodeHiddenByExtras(
+  mesh: AbstractMesh,
+  stopAt: TransformNode | null
+): boolean {
+  let cur: { parent: unknown; metadata?: unknown } | null = mesh;
+  while (cur && cur !== stopAt) {
+    const extras = (
+      cur.metadata as { gltf?: { extras?: { visible?: unknown } } } | null | undefined
+    )?.gltf?.extras;
+    if (extras?.visible === false) {
+      return true;
+    }
+    cur = cur.parent as { parent: unknown; metadata?: unknown } | null;
+  }
+  return false;
+}
+
 function encodeAssetPath(relPath: string): string {
   return relPath
     .split("/")
@@ -74,7 +91,7 @@ function computeLocalBounds(
   let hasBounds = false;
 
   for (const mesh of meshes) {
-    if (mesh.getTotalVertices() <= 0) continue;
+    if (!mesh.isVisible || mesh.getTotalVertices() <= 0) continue;
     mesh.computeWorldMatrix(true);
     const boundingBox = mesh.getBoundingInfo().boundingBox;
     for (const corner of boundingBox.vectorsWorld) {
@@ -936,7 +953,10 @@ export class GltfCharacterAdapter implements CharacterAdapter {
         // rather than albedo tint; disable vertex color multiplication so skin,
         // eyes, and cloth render with their true diffuse texture colors.
         mesh.useVertexColors = false;
-        if (isEndfieldShadowMaskMaterial(mesh.material)) {
+        if (
+          isEndfieldShadowMaskMaterial(mesh.material) ||
+          isGltfNodeHiddenByExtras(mesh, rootNode)
+        ) {
           mesh.isVisible = false;
         }
       }

@@ -15,7 +15,7 @@ export const EXPRESSION_PRESET_IDS = [
 
 export type BridgeExpressionPresetId = (typeof EXPRESSION_PRESET_IDS)[number];
 
-export const CAMERA_PRESET_IDS = ["full", "upper", "face", "reset"] as const;
+export const CAMERA_PRESET_IDS = ["full", "upper", "bust", "face", "reset"] as const;
 
 export type BridgeCameraPreset = (typeof CAMERA_PRESET_IDS)[number];
 
@@ -73,6 +73,24 @@ export const BUILTIN_ANIMATION_CLIPS: readonly BuiltinAnimationClipDef[] = [
     id: "shake_head",
     label: "Shake Head",
     description: "Gentle side-to-side head shake.",
+    defaultLoop: false,
+  },
+  {
+    id: "ponder",
+    label: "Ponder",
+    description: "Head sway with wandering eye gaze and hand raised thoughtfully.",
+    defaultLoop: false,
+  },
+  {
+    id: "laugh_forward",
+    label: "Laugh Forward",
+    description: "Happy laugh with gentle forward lean and hand gesture.",
+    defaultLoop: false,
+  },
+  {
+    id: "laugh_back",
+    label: "Laugh Back",
+    description: "Happy laugh leaning back with shoulder shake.",
     defaultLoop: false,
   },
 ] as const;
@@ -210,7 +228,9 @@ export type ViewportRpcMethod =
   | "get_viewer_state"
   | "capture_frame"
   | "get_rig_diagnostics"
-  | "set_character_rotation";
+  | "set_character_rotation"
+  | "avatar_perform"
+  | "set_avatar_mode";
 
 export interface LoadCharacterParams {
   characterId: string;
@@ -405,6 +425,46 @@ export interface SetCharacterRotationParams {
 export interface SetCharacterRotationResult {
   rotationDeg: { x: number; y: number; z: number };
   hitboxesVisible: boolean;
+}
+
+export interface AvatarPerformParams {
+  expression?: BridgeExpressionPresetId | string;
+  expressionWeight?: number;
+  gesture?: string;
+  gestureLoop?: boolean;
+  audioUrl?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+  keyframes?: SpeakingKeyframe[];
+  speaking?: boolean;
+  amplitude?: number;
+  durationMs?: number;
+  caption?: string;
+}
+
+export interface AvatarPerformResult {
+  ok: boolean;
+  characterId: string | null;
+  expression: string | null;
+  gesture: string | null;
+  audioStarted: boolean;
+  lipSyncMode: "idle" | "simulated" | "amplitude" | "viseme" | "keyframes";
+  durationMs: number | null;
+}
+
+export interface SetAvatarModeParams {
+  enabled: boolean;
+  transparent?: boolean;
+  lockCamera?: boolean;
+  preset?: BridgeCameraPreset;
+  demo?: boolean;
+}
+
+export interface SetAvatarModeResult {
+  enabled: boolean;
+  cameraLocked: boolean;
+  preset: BridgeCameraPreset;
+  demo: boolean;
 }
 
 export interface RigHitboxDiagnostic {

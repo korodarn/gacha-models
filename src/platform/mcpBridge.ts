@@ -1,6 +1,8 @@
 import {
   DEFAULT_MCP_WS_HOST,
   DEFAULT_MCP_WS_PORT,
+  type AvatarPerformParams,
+  type AvatarPerformResult,
   type BridgeInteractionEvent,
   type BridgeMessage,
   type CaptureFrameParams,
@@ -14,6 +16,8 @@ import {
   type RigDiagnosticsResult,
   type RpcRequestMessage,
   type RpcResponseMessage,
+  type SetAvatarModeParams,
+  type SetAvatarModeResult,
   type SetCameraParams,
   type SetCameraResult,
   type SetCharacterRotationParams,
@@ -55,6 +59,8 @@ export interface ViewportRpcHandlers {
   set_character_rotation: (
     params: SetCharacterRotationParams
   ) => Promise<SetCharacterRotationResult>;
+  avatar_perform: (params: AvatarPerformParams) => Promise<AvatarPerformResult>;
+  set_avatar_mode: (params: SetAvatarModeParams) => Promise<SetAvatarModeResult>;
 }
 
 const RECONNECT_DELAYS_MS = [1200, 2000, 3000, 4000] as const;

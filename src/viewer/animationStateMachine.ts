@@ -37,7 +37,10 @@ export type ReactionKind =
   | "kick_l"
   | "kick_r"
   | "nod"
-  | "shake_head";
+  | "shake_head"
+  | "ponder"
+  | "laugh_forward"
+  | "laugh_back";
 
 interface ActiveReaction {
   kind: ReactionKind;
@@ -237,6 +240,8 @@ export class AnimationStateMachine {
     else if (kind === "torso_poke") preset = "shy";
     else if (kind === "kick_l" || kind === "kick_r") preset = "angry";
     else if (kind === "nod" || kind === "shake_head") preset = null;
+    else if (kind === "ponder") preset = "sad";
+    else if (kind === "laugh_forward" || kind === "laugh_back") preset = "happy";
 
     if (preset) {
       morphWeights = resolvePresetMorphWeights(preset, this._availableMorphs);
@@ -396,11 +401,29 @@ export class AnimationStateMachine {
         : null;
     const idlePose = this._idle.computePose(dt, hasCustomMotion, manualBlink);
 
-    // 2. Look-at pose (slightly attenuated during strong reactions so head-tilt reads cleanly)
+    // 2. Look-at pose (slightly attenuated during strong reactions so head-tilt reads cleanly;
+    //    ponder drives wandering eye movement up and side-to-side).
     const lookStrength = hasCustomMotion
       ? 0
       : Math.max(0.35, 1 - this._reactionBlend * 0.45);
-    const lookPose = this._lookAt.computePose(dt, scene, camera, lookStrength);
+    let gazeOverride:
+      | { yawNorm: number; pitchNorm: number; weight: number }
+      | undefined;
+    if (this._reaction?.kind === "ponder" && this._reactionBlend > 0.01) {
+      const pt = this._reaction.elapsedSec;
+      gazeOverride = {
+        yawNorm: Math.sin(pt * 2.15) * 0.85,
+        pitchNorm: 0.55 + Math.sin(pt * 1.35) * 0.25,
+        weight: this._reactionBlend,
+      };
+    }
+    const lookPose = this._lookAt.computePose(
+      dt,
+      scene,
+      camera,
+      lookStrength,
+      gazeOverride
+    );
 
     // 3. Standing pose, reaction, & speaking poses
     const standingPose = this._computeStandingPose(dt, hasCustomMotion);
@@ -639,19 +662,19 @@ export class AnimationStateMachine {
         break;
       }
       case "wave_l": {
-        const wave = Math.sin(t * 8.0) * 0.24;
+        const wave = Math.sin(t * 8.0) * 0.22;
         out.set("head", this._poseRot("head", 0.08, -0.04, -0.08));
-        out.set("shoulder_l", this._poseRot("shoulder_l", 0, 0, 0.14));
-        out.set("upper_arm_l", this._poseRot("upper_arm_l", 0, 0.25, 1.05));
-        out.set("forearm_l", this._poseRot("forearm_l", 0, 0.45, 0.65 + wave));
+        out.set("shoulder_l", this._poseRot("shoulder_l", 0, 0.08, 0.18));
+        out.set("upper_arm_l", this._poseRot("upper_arm_l", 0.18, 0.62, 1.38));
+        out.set("forearm_l", this._poseRot("forearm_l", 0.25, 0.92, 1.05 + wave));
         break;
       }
       case "wave_r": {
-        const wave = Math.sin(t * 8.0) * 0.24;
+        const wave = Math.sin(t * 8.0) * 0.22;
         out.set("head", this._poseRot("head", -0.08, -0.04, 0.08));
-        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0, -0.14));
-        out.set("upper_arm_r", this._poseRot("upper_arm_r", 0, 0.25, -1.05));
-        out.set("forearm_r", this._poseRot("forearm_r", 0, 0.45, -0.65 - wave));
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0.08, -0.18));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", -0.18, 0.62, -1.38));
+        out.set("forearm_r", this._poseRot("forearm_r", -0.25, 0.92, -1.05 - wave));
         break;
       }
       case "kick_l": {
@@ -682,6 +705,47 @@ export class AnimationStateMachine {
         const shake = Math.sin(t * 10.5) * 0.18;
         out.set("neck", this._poseRot("neck", shake * 0.35, 0, 0));
         out.set("head", this._poseRot("head", shake, 0, shake * 0.08));
+        break;
+      }
+      case "ponder": {
+        // Gentle head tilt & side-to-side sway while eyes wander up/sideways
+        const sway = Math.sin(t * 2.15) * 0.11;
+        const bob = Math.sin(t * 1.35) * 0.04;
+        out.set("spine_lower", this._poseRot("spine_lower", sway * 0.15, 0.02, 0.03));
+        out.set("neck", this._poseRot("neck", sway * 0.35, 0.04 + bob * 0.3, 0.08));
+        out.set("head", this._poseRot("head", sway, 0.06 + bob, 0.13));
+        // Bring right hand up thoughtfully near chin/chest
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0.06, -0.06));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", -0.35, 0.55, -0.38));
+        out.set("forearm_r", this._poseRot("forearm_r", -0.15, 0.72, -0.85));
+        break;
+      }
+      case "laugh_forward": {
+        // Rhythmic laugh leaning forward slightly with shoulders & hand
+        const bounce = Math.abs(Math.sin(t * 11.0));
+        const forward = 0.12 + bounce * 0.07;
+        out.set("spine_lower", this._poseRot("spine_lower", 0, -forward * 0.65, 0));
+        out.set("spine_upper", this._poseRot("spine_upper", 0, -forward * 0.45, 0));
+        out.set("neck", this._poseRot("neck", 0, -0.04 - bounce * 0.04, 0));
+        out.set("head", this._poseRot("head", Math.sin(t * 5.5) * 0.05, -0.08 - bounce * 0.08, 0.05));
+        out.set("shoulder_l", this._poseRot("shoulder_l", 0, 0.03 * bounce, -0.04 * bounce));
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, 0.03 * bounce, 0.04 * bounce));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", -0.25, 0.42, -0.34));
+        out.set("forearm_r", this._poseRot("forearm_r", 0, 0.55, -0.68 - bounce * 0.12));
+        break;
+      }
+      case "laugh_back": {
+        // Joyful laugh leaning backward with lively shoulder shake
+        const bounce = Math.abs(Math.sin(t * 10.5));
+        const back = 0.11 + bounce * 0.055;
+        out.set("spine_lower", this._poseRot("spine_lower", 0, back * 0.55, 0));
+        out.set("spine_upper", this._poseRot("spine_upper", 0, back * 0.45, 0));
+        out.set("neck", this._poseRot("neck", 0, 0.06 + bounce * 0.05, 0));
+        out.set("head", this._poseRot("head", Math.sin(t * 5.2) * 0.06, 0.12 + bounce * 0.09, -0.06));
+        out.set("shoulder_l", this._poseRot("shoulder_l", 0, -0.04 * bounce, 0.06 * bounce));
+        out.set("shoulder_r", this._poseRot("shoulder_r", 0, -0.04 * bounce, -0.06 * bounce));
+        out.set("upper_arm_l", this._poseRot("upper_arm_l", 0.1, 0.25, 0.24 + bounce * 0.06));
+        out.set("upper_arm_r", this._poseRot("upper_arm_r", -0.1, 0.25, -0.24 - bounce * 0.06));
         break;
       }
     }

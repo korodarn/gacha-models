@@ -1,4 +1,4 @@
-import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector.js";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 
 export interface WarfarinFaceAnimationCurve {
@@ -50,9 +50,9 @@ function unityPoseToGltfLocal(
   Quaternion.RotationAxisToRef(AXIS_Z, rz * DEG2RAD, scratch.qz);
   Quaternion.RotationAxisToRef(AXIS_X, rx * DEG2RAD, scratch.qx);
   Quaternion.RotationAxisToRef(AXIS_Y, ry * DEG2RAD, scratch.qy);
-  // Rz(rz) * Rx(rx) * Ry(ry)
-  scratch.qz.multiplyToRef(scratch.qx, scratch.qtmp);
-  scratch.qtmp.multiplyToRef(scratch.qy, outQuat);
+  // Warfarin face.json exports intrinsic ZYX Euler angles: Rz(rz) * Ry(ry) * Rx(rx)
+  scratch.qz.multiplyToRef(scratch.qy, scratch.qtmp);
+  scratch.qtmp.multiplyToRef(scratch.qx, outQuat);
 
   outPos.set(-tx, ty, tz);
   outScale.set(sx || 1, sy || 1, sz || 1);
@@ -84,27 +84,50 @@ const VOWEL_MORPH_SPECS: Array<{
 }> = [
   {
     morphName: "あ",
-    ctrlCandidates: ["mouth_surprised_l_a_ctrl", "mouth_laugh_a_ctrl", "mouth_happy_l_ctrl"],
+    ctrlCandidates: [
+      "mouth_a_normal_ctrl",
+      "mouth_surprised_l_a_ctrl",
+      "mouth_laugh_a_ctrl",
+      "mouth_happy_l_ctrl",
+    ],
     scale: 0.85,
   },
   {
     morphName: "い",
-    ctrlCandidates: ["mouth_happy_m_ctrl", "mouth_smile_a_ctrl", "mouth_happy_s_ctrl"],
+    ctrlCandidates: [
+      "mouth_i_normal_ctrl",
+      "mouth_happy_m_ctrl",
+      "mouth_smile_a_ctrl",
+      "mouth_happy_s_ctrl",
+    ],
     scale: 0.8,
   },
   {
     morphName: "う",
-    ctrlCandidates: ["mouth_puzzle_a_ctrl", "mouth_surprised_s_a_ctrl"],
+    ctrlCandidates: [
+      "mouth_u_normal_ctrl",
+      "mouth_o_normal_ctrl",
+      "mouth_puzzle_a_ctrl",
+      "mouth_surprised_s_a_ctrl",
+    ],
     scale: 0.75,
   },
   {
     morphName: "え",
-    ctrlCandidates: ["mouth_happy_s_ctrl", "mouth_surprised_s_b_ctrl"],
+    ctrlCandidates: [
+      "mouth_e_normal_ctrl",
+      "mouth_happy_s_ctrl",
+      "mouth_surprised_s_b_ctrl",
+    ],
     scale: 0.85,
   },
   {
     morphName: "お",
-    ctrlCandidates: ["mouth_surprised_l_b_ctrl", "mouth_surprised_s_a_ctrl"],
+    ctrlCandidates: [
+      "mouth_o_normal_ctrl",
+      "mouth_surprised_l_b_ctrl",
+      "mouth_surprised_s_a_ctrl",
+    ],
     scale: 0.85,
   },
 ];
@@ -125,6 +148,7 @@ export class EndfieldFaceRig {
   private readonly _basePose: Float32Array;
   private readonly _workPose: Float32Array;
   private readonly _ctrls: CompiledCtrl[] = [];
+  private readonly _ctrlNames: string[] = [];
   private readonly _ctrlIndex = new Map<string, number>();
   private readonly _virtualMorphs = new Map<string, VirtualMorphBinding>();
   private readonly _morphWeights = new Map<string, number>();
@@ -222,6 +246,7 @@ export class EndfieldFaceRig {
         }
       });
       this._ctrls.push({ bones, deltas });
+      this._ctrlNames.push(name);
     }
 
     this._ctrlWeights = new Float32Array(this._ctrls.length);
@@ -274,6 +299,19 @@ export class EndfieldFaceRig {
       }
     }
 
+    if (!this._virtualMorphs.has("ウィンク")) {
+      for (const candidate of [
+        "eye_thinkcloseeyes_a_R_ctrl",
+        "eye_thinkcloseeyes_a_L_ctrl",
+      ]) {
+        const ctrlIdx = this._ctrlIndex.get(candidate);
+        if (ctrlIdx !== undefined) {
+          this._virtualMorphs.set("ウィンク", [{ ctrlIdx, weight: 0.95 }]);
+          break;
+        }
+      }
+    }
+
     // 3. Vowel visemes ("あ"/"い"/"う"/"え"/"お") from mouth ctrls
     for (const spec of VOWEL_MORPH_SPECS) {
       for (const candidate of spec.ctrlCandidates) {
@@ -294,6 +332,14 @@ export class EndfieldFaceRig {
 
   public getMorphNames(): string[] {
     return Array.from(this._virtualMorphs.keys());
+  }
+
+  public getVirtualMorphCtrlNames(morphName: string): string[] {
+    const binding = this._virtualMorphs.get(morphName);
+    if (!binding) return [];
+    return binding
+      .map((entry) => this._ctrlNames[entry.ctrlIdx])
+      .filter((name): name is string => typeof name === "string");
   }
 
   public reapplyPose(): void {

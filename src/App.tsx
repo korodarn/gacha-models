@@ -69,6 +69,36 @@ import {
   DEFAULT_WUWA_SHADER_SETTINGS,
   type WuWaShaderSettings,
 } from "./viewer/wuwaToonPlugin";
+import { SyncedAudioLipSync } from "./viewer/audioLipSync";
+import {
+  AVATAR_DEMO_PHASES,
+  ZHUANG_FANGYI_ID,
+} from "./viewer/avatarDemo";
+
+const INITIAL_URL_PARAMS =
+  typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search)
+    : null;
+const INITIAL_AVATAR_MODE = INITIAL_URL_PARAMS?.get("mode") === "avatar";
+const INITIAL_AVATAR_DEMO =
+  INITIAL_AVATAR_MODE &&
+  (INITIAL_URL_PARAMS?.get("demo") === "1" ||
+    INITIAL_URL_PARAMS?.get("demo") === "true");
+const INITIAL_URL_BG = INITIAL_URL_PARAMS?.get("bg");
+const INITIAL_URL_BG_COLOR = INITIAL_URL_PARAMS?.get("bgColor")?.trim() || null;
+const INITIAL_URL_CHARACTER = INITIAL_URL_PARAMS?.get("character");
+const INITIAL_URL_RADIUS_SCALE = (() => {
+  const raw = INITIAL_URL_PARAMS?.get("radiusScale");
+  if (!raw) return undefined;
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) && n > 0.15 && n < 2.5 ? n : undefined;
+})();
+const INITIAL_URL_TARGET_Y = (() => {
+  const raw = INITIAL_URL_PARAMS?.get("targetY");
+  if (!raw) return undefined;
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) && n > 0.1 && n < 1.2 ? n : undefined;
+})();
 
 const IS_TAURI = isTauriRuntime();
 const ASSETS_BASE_URL = getAssetsBaseUrl();
@@ -138,6 +168,7 @@ export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<ViewerEngine | null>(null);
   const mcpBridgeRef = useRef<McpViewportBridge | null>(null);
+  const audioLipSyncRef = useRef<SyncedAudioLipSync | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hasAutoLoadedRef = useRef(false);
   const loadSeqRef = useRef(0);
@@ -186,9 +217,24 @@ export function App() {
   );
   const [interactionLog, setInteractionLog] = useState<InteractionEvent[]>([]);
 
-  const [backdrop, setBackdrop] = useState<BackdropMode>(() =>
-    IS_TAURI ? "transparent" : "dark"
-  );
+  const [backdrop, setBackdrop] = useState<BackdropMode>(() => {
+    if (
+      INITIAL_URL_BG === "dark" ||
+      INITIAL_URL_BG === "light" ||
+      INITIAL_URL_BG === "transparent"
+    ) {
+      return INITIAL_URL_BG;
+    }
+    if (INITIAL_AVATAR_MODE) return "transparent";
+    return IS_TAURI ? "transparent" : "dark";
+  });
+  const [avatarMode, setAvatarMode] = useState(INITIAL_AVATAR_MODE);
+  const [avatarDemo, setAvatarDemo] = useState(INITIAL_AVATAR_DEMO);
+  const [avatarDemoPaused, setAvatarDemoPaused] = useState(false);
+  const [avatarDemoIndex, setAvatarDemoIndex] = useState(0);
+  const [avatarDemoProgress, setAvatarDemoProgress] = useState(0);
+  const [avatarMcpCaption, setAvatarMcpCaption] = useState<string | null>(null);
+  const prevBackdropBeforeAvatarRef = useRef<BackdropMode | null>(null);
   const [overlayCaps, setOverlayCaps] =
     useState<OverlayCapabilities>(BROWSER_CAPABILITIES);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -292,6 +338,8 @@ export function App() {
     wireframe,
     controlsVisible,
   };
+  const avatarModeRef = useRef(avatarMode);
+  avatarModeRef.current = avatarMode;
 
   const loadCharacterEntry = useCallback(
     async (
@@ -336,6 +384,17 @@ export function App() {
         setLoadingLabel(null);
         setLoadPercent(null);
         mcpBridgeRef.current?.sendReadyUpdate();
+        if (
+          info &&
+          avatarModeRef.current &&
+          typeof window !== "undefined" &&
+          window.parent !== window
+        ) {
+          window.parent.postMessage(
+            { type: "avatar.ready", characterId: info.entry.id },
+            "*"
+          );
+        }
         return info;
       } catch (err) {
         if (seq === loadSeqRef.current) {
@@ -730,12 +789,132 @@ export function App() {
             hitboxesVisible: engine.getCompanionStateSnapshot().hitboxesVisible,
           };
         },
+        avatar_perform: async (params) => {
+          let appliedExpression: string | null = null;
+          let appliedGesture: string | null = null;
+          let audioStarted = false;
+
+          if (typeof params.caption === "string") {
+            setAvatarMcpCaption(params.caption.trim() || null);
+          }
+
+          if (params.expression) {
+            const exprRes = engine.setExpression(
+              params.expression,
+              params.expressionWeight ?? 0.9,
+              params.durationMs
+            );
+            appliedExpression = exprRes.preset;
+          }
+
+          if (params.gesture) {
+            engine.playBuiltinAnimation(params.gesture, {
+              loop: params.gestureLoop ?? false,
+            });
+            appliedGesture = params.gesture;
+          }
+
+          if (!audioLipSyncRef.current) {
+            audioLipSyncRef.current = new SyncedAudioLipSync();
+          }
+          const lipAudio = audioLipSyncRef.current;
+
+          if (params.audioUrl || params.audioBase64) {
+            const kfs = params.keyframes;
+            audioStarted = await lipAudio.play({
+              url: params.audioUrl,
+              base64: params.audioBase64,
+              mimeType: params.audioMimeType,
+              keyframes: kfs,
+              onAmplitude: (active, amp, elapsedMs) => {
+                if (!active) {
+                  engine.setSpeakingState({ active: false });
+                  return;
+                }
+                if (kfs && kfs.length > 0) {
+                  let chosen = kfs[0];
+                  for (let i = 0; i < kfs.length; i++) {
+                    if (kfs[i].time_ms <= elapsedMs) chosen = kfs[i];
+                    else break;
+                  }
+                  engine.setSpeakingState({
+                    active: true,
+                    amplitude: chosen.amplitude ?? amp,
+                    viseme: chosen.viseme,
+                  });
+                } else {
+                  engine.setSpeakingState({
+                    active: true,
+                    amplitude: amp,
+                  });
+                }
+              },
+              onEnded: () => {
+                engine.setSpeakingState({ active: false });
+              },
+            });
+          } else if (params.keyframes && params.keyframes.length > 0) {
+            lipAudio.stop();
+            engine.setSpeakingState({
+              active: params.speaking ?? true,
+              keyframes: params.keyframes,
+              durationMs: params.durationMs,
+            });
+          } else if (typeof params.speaking === "boolean") {
+            lipAudio.stop();
+            engine.setSpeakingState({
+              active: params.speaking,
+              amplitude: params.amplitude,
+              durationMs: params.durationMs,
+            });
+          }
+
+          const snap = engine.getLipSyncSnapshot();
+          return {
+            ok: true,
+            characterId: engine.getRigDiagnostics().characterId,
+            expression: appliedExpression,
+            gesture: appliedGesture,
+            audioStarted,
+            lipSyncMode: snap.mode,
+            durationMs: params.durationMs ?? null,
+          };
+        },
+        set_avatar_mode: async (params) => {
+          const enabled = Boolean(params.enabled);
+          const preset: CameraPreset = params.preset ?? "bust";
+          const lockCamera = params.lockCamera ?? true;
+          const demo = Boolean(params.demo);
+          setAvatarMode(enabled);
+          setAvatarDemo(enabled && demo);
+          setAvatarDemoPaused(false);
+          if (enabled) {
+            if (params.transparent !== false) {
+              setBackdrop("transparent");
+            }
+            engine.setCameraPreset(preset, false);
+            engine.setCameraLocked(lockCamera);
+          } else {
+            audioLipSyncRef.current?.stop();
+            engine.setSpeakingState({ active: false });
+            engine.setCameraLocked(false);
+            setAvatarMcpCaption(null);
+          }
+          return {
+            enabled,
+            cameraLocked: engine.isCameraLocked(),
+            preset,
+            demo: enabled && demo,
+          };
+        },
       },
     });
     mcpBridgeRef.current = bridge;
 
     return () => {
       hasAutoLoadedRef.current = false;
+      audioLipSyncRef.current?.dispose();
+      audioLipSyncRef.current = null;
       bridge.dispose();
       mcpBridgeRef.current = null;
       engine.setMotionStateListener(null);
@@ -851,13 +1030,254 @@ export function App() {
       return;
     }
     hasAutoLoadedRef.current = true;
+    const requestedId =
+      INITIAL_URL_CHARACTER ||
+      (INITIAL_AVATAR_MODE ? ZHUANG_FANGYI_ID : null);
     const target =
+      (requestedId && catalog.find((entry) => entry.id === requestedId)) ||
       (selectedId && catalog.find((entry) => entry.id === selectedId)) ||
       catalog[0];
     if (target) {
-      void loadCharacterEntry(target, null).catch(() => {});
+      void loadCharacterEntry(target, null)
+        .then(() => {
+          if (INITIAL_AVATAR_MODE && engineRef.current) {
+            if (
+              INITIAL_URL_RADIUS_SCALE !== undefined ||
+              INITIAL_URL_TARGET_Y !== undefined
+            ) {
+              engineRef.current.setBustFraming({
+                radiusScale: INITIAL_URL_RADIUS_SCALE,
+                targetY: INITIAL_URL_TARGET_Y,
+              });
+            }
+            const applyAvatarFraming = () => {
+              if (!engineRef.current) return;
+              engineRef.current.setCameraPreset("bust", false);
+              engineRef.current.setCameraLocked(true);
+            };
+            applyAvatarFraming();
+            window.requestAnimationFrame(applyAvatarFraming);
+          }
+        })
+        .catch(() => {});
     }
   }, [catalog, selectedId, loadCharacterEntry]);
+
+  // Keep camera locked on torso-and-up and clear root background while avatarMode is active.
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (avatarMode) {
+      const bg =
+        INITIAL_URL_BG_COLOR || (backdrop === "transparent" ? "transparent" : "");
+      document.documentElement.style.background = bg;
+      document.body.style.background = bg;
+    } else {
+      document.documentElement.style.background = "";
+      document.body.style.background = "";
+    }
+    if (!engine) return;
+    if (avatarMode) {
+      engine.setCameraPreset("bust", false);
+      engine.setCameraLocked(true);
+    } else {
+      audioLipSyncRef.current?.stop();
+      engine.setSpeakingState({ active: false });
+      engine.setCameraLocked(false);
+    }
+  }, [avatarMode, backdrop]);
+
+  // Loopback postMessage embed bridge while avatarMode is active.
+  useEffect(() => {
+    if (!avatarMode) return;
+
+    const isAllowedOrigin = (origin: string): boolean => {
+      if (origin === "null") return true;
+      try {
+        const parsed = new URL(origin);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return false;
+        }
+        return (
+          parsed.hostname === "127.0.0.1" ||
+          parsed.hostname === "localhost" ||
+          parsed.hostname === "[::1]"
+        );
+      } catch {
+        return false;
+      }
+    };
+
+    const handler = (event: MessageEvent) => {
+      if (!isAllowedOrigin(event.origin)) return;
+      const payload = event.data;
+      if (!payload || typeof payload !== "object") return;
+      const data = payload as Record<string, unknown>;
+      if (typeof data.type !== "string") return;
+
+      const engine = engineRef.current;
+      if (!engine) return;
+
+      switch (data.type) {
+        case "avatar.speaking": {
+          audioLipSyncRef.current?.stop();
+          engine.setSpeakingState({
+            active: Boolean(data.active),
+            amplitude:
+              typeof data.amplitude === "number" ? data.amplitude : undefined,
+            viseme: typeof data.viseme === "string" ? data.viseme : undefined,
+          });
+          break;
+        }
+        case "avatar.perform": {
+          if (typeof data.expression === "string") {
+            engine.setExpression(
+              data.expression,
+              typeof data.expressionWeight === "number"
+                ? data.expressionWeight
+                : 0.9,
+              typeof data.durationMs === "number" ? data.durationMs : undefined
+            );
+          }
+          if (typeof data.gesture === "string") {
+            engine.playBuiltinAnimation(data.gesture, {
+              loop: data.gestureLoop === true,
+            });
+          }
+          break;
+        }
+        case "avatar.character": {
+          if (typeof data.characterId !== "string") break;
+          const entry = latestStateRef.current.catalog.find(
+            (item) => item.id === data.characterId
+          );
+          if (!entry) break;
+          void loadCharacterEntry(entry, null)
+            .then(() => {
+              if (engineRef.current) {
+                engineRef.current.setCameraPreset("bust", false);
+                engineRef.current.setCameraLocked(true);
+              }
+            })
+            .catch(() => {});
+          break;
+        }
+        case "avatar.reset": {
+          audioLipSyncRef.current?.stop();
+          engine.setSpeakingState({ active: false });
+          engine.setExpression("neutral", 0.9);
+          engine.playBuiltinAnimation("idle", { loop: true });
+          break;
+        }
+        default:
+          break;
+      }
+    };
+
+    window.addEventListener("message", handler);
+    return () => {
+      window.removeEventListener("message", handler);
+    };
+  }, [avatarMode, loadCharacterEntry]);
+
+  // Run scripted avatar showcase loop when avatarDemo is active.
+  useEffect(() => {
+    if (!avatarMode || !avatarDemo || avatarDemoPaused) {
+      return;
+    }
+    const engine = engineRef.current;
+    if (!engine || !activeInfo) return;
+
+    const phase = AVATAR_DEMO_PHASES[avatarDemoIndex % AVATAR_DEMO_PHASES.length];
+    if (!audioLipSyncRef.current) {
+      audioLipSyncRef.current = new SyncedAudioLipSync();
+    }
+    const lipAudio = audioLipSyncRef.current;
+
+    lipAudio.stop();
+    engine.setSpeakingState({ active: false });
+
+    if (phase.expression) {
+      engine.setExpression(
+        phase.expression,
+        phase.expressionWeight ?? 0.9,
+        phase.durationMs + 200
+      );
+    }
+    if (phase.gesture) {
+      engine.playBuiltinAnimation(phase.gesture, { loop: false });
+    }
+    if (phase.audioUrl) {
+      void lipAudio.play({
+        url: phase.audioUrl,
+        onAmplitude: (active, amp) => {
+          engine.setSpeakingState(
+            active ? { active: true, amplitude: amp } : { active: false }
+          );
+        },
+        onEnded: () => {
+          engine.setSpeakingState({ active: false });
+        },
+      });
+    }
+
+    const startedAt = performance.now();
+    setAvatarDemoProgress(0);
+    const progressTimer = window.setInterval(() => {
+      const pct = Math.min(100, ((performance.now() - startedAt) / phase.durationMs) * 100);
+      setAvatarDemoProgress(pct);
+    }, 80);
+
+    const nextTimer = window.setTimeout(() => {
+      setAvatarDemoIndex((idx) => (idx + 1) % AVATAR_DEMO_PHASES.length);
+    }, phase.durationMs);
+
+    return () => {
+      window.clearInterval(progressTimer);
+      window.clearTimeout(nextTimer);
+      lipAudio.stop();
+      engine.setSpeakingState({ active: false });
+    };
+  }, [avatarMode, avatarDemo, avatarDemoPaused, avatarDemoIndex, activeInfo]);
+
+  const enterAvatarDemo = useCallback(() => {
+    const engine = engineRef.current;
+    prevBackdropBeforeAvatarRef.current = backdrop;
+    setAvatarDemoIndex(0);
+    setAvatarDemoPaused(false);
+    setAvatarMcpCaption(null);
+    setAvatarMode(true);
+    setAvatarDemo(true);
+    if (engine) {
+      const zf = catalog.find((entry) => entry.id === ZHUANG_FANGYI_ID);
+      if (zf && activeInfo?.entry.id !== ZHUANG_FANGYI_ID) {
+        void loadCharacterEntry(zf, null)
+          .then(() => {
+            engineRef.current?.setCameraPreset("bust", false);
+            engineRef.current?.setCameraLocked(true);
+          })
+          .catch(() => {});
+      } else {
+        engine.setCameraPreset("bust", false);
+        engine.setCameraLocked(true);
+      }
+    }
+  }, [backdrop, catalog, activeInfo, loadCharacterEntry]);
+
+  const exitAvatarMode = useCallback(() => {
+    audioLipSyncRef.current?.stop();
+    engineRef.current?.setSpeakingState({ active: false });
+    engineRef.current?.setCameraLocked(false);
+    engineRef.current?.playBuiltinAnimation("idle");
+    engineRef.current?.setExpression("neutral", 0.9);
+    setAvatarDemo(false);
+    setAvatarMode(false);
+    setAvatarDemoPaused(false);
+    setAvatarMcpCaption(null);
+    if (prevBackdropBeforeAvatarRef.current) {
+      setBackdrop(prevBackdropBeforeAvatarRef.current);
+      prevBackdropBeforeAvatarRef.current = null;
+    }
+  }, []);
 
   const handleTogglePhysics = async () => {
     const engine = engineRef.current;
@@ -1049,7 +1469,12 @@ export function App() {
 
   return (
     <div
-      className={`viewport-shell backdrop-${backdrop}${IS_TAURI ? " tauri-overlay" : ""}`}
+      className={`viewport-shell backdrop-${backdrop}${IS_TAURI ? " tauri-overlay" : ""}${avatarMode ? " avatar-embed" : ""}`}
+      style={
+        avatarMode && INITIAL_URL_BG_COLOR
+          ? { background: INITIAL_URL_BG_COLOR }
+          : undefined
+      }
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -1066,7 +1491,7 @@ export function App() {
       />
 
       {/* Left Character Rail */}
-      {controlsVisible && (
+      {controlsVisible && !avatarMode && (
         <FloatingHudWindow
           id="characters"
           title="Gacha Models"
@@ -1079,6 +1504,14 @@ export function App() {
           onToggleCollapse={() => setRailOpen((v) => !v)}
           headerExtra={
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                className="pill-btn"
+                title="Enter torso-up Avatar Demo mode (Zhuang Fangyi showcase loop)"
+                onClick={enterAvatarDemo}
+              >
+                Avatar Demo
+              </button>
               <button
                 type="button"
                 className="pill-btn"
@@ -1284,7 +1717,7 @@ export function App() {
       )}
 
       {/* Top-Right Controls Bar */}
-      {controlsVisible && (
+      {controlsVisible && !avatarMode && (
         <FloatingHudWindow
           id="toolbar"
           title="Controls"
@@ -1411,7 +1844,7 @@ export function App() {
       )}
 
       {/* Bottom-Center Motion Bar */}
-      {controlsVisible && (
+      {controlsVisible && !avatarMode && (
         <FloatingHudWindow
           id="motion"
           title="Motion"
@@ -1517,7 +1950,7 @@ export function App() {
       )}
 
       {/* Bottom-Right Expressions & Model Info Panel */}
-      {controlsVisible && panelOpen && activeInfo && (
+      {controlsVisible && !avatarMode && panelOpen && activeInfo && (
         <FloatingHudWindow
           id="inspector"
           title={activeInfo.entry.name}
@@ -2634,7 +3067,7 @@ export function App() {
       )}
 
       <PullModelsModal
-        open={pullModalOpen}
+        open={pullModalOpen && !avatarMode}
         assetsBaseUrl={ASSETS_BASE_URL}
         pulledIds={pulledIds}
         onClose={() => setPullModalOpen(false)}
@@ -2642,8 +3075,68 @@ export function App() {
         onError={(message, details) => reportError("puller", message, details)}
       />
 
+      {/* Avatar Demo Overlay (hidden in clean embed ?mode=avatar without &demo=1) */}
+      {avatarMode && avatarDemo && (() => {
+        const phase = AVATAR_DEMO_PHASES[avatarDemoIndex % AVATAR_DEMO_PHASES.length];
+        return (
+          <>
+            <div className="avatar-demo-topbar" data-overlay-interactive="true">
+              <button
+                type="button"
+                className="pill-btn"
+                onClick={() =>
+                  setBackdrop((b) => (b === "transparent" ? "dark" : "transparent"))
+                }
+              >
+                BG: {backdrop === "transparent" ? "Transparent" : "Dark"}
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                onClick={() => setAvatarDemoPaused((p) => !p)}
+              >
+                {avatarDemoPaused ? "Resume" : "Pause"}
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                onClick={() =>
+                  setAvatarDemoIndex((i) => (i + 1) % AVATAR_DEMO_PHASES.length)
+                }
+              >
+                Next ▸
+              </button>
+              <button
+                type="button"
+                className="pill-btn active"
+                onClick={exitAvatarMode}
+              >
+                Exit Demo
+              </button>
+            </div>
+            <div className="avatar-demo-caption">
+              <div className="avatar-demo-caption-head">
+                <span className="avatar-demo-phase-badge">{phase.label}</span>
+                <span className="avatar-demo-step">
+                  {avatarDemoIndex + 1} / {AVATAR_DEMO_PHASES.length}
+                </span>
+              </div>
+              <div className="avatar-demo-text">
+                {avatarMcpCaption ?? phase.caption}
+              </div>
+              <div className="avatar-demo-progress">
+                <div
+                  className="avatar-demo-progress-bar"
+                  style={{ width: `${avatarDemoProgress.toFixed(1)}%` }}
+                />
+              </div>
+            </div>
+          </>
+        );
+      })()}
+
       {/* Error Toast */}
-      {errorNotice && (
+      {errorNotice && !avatarMode && (
         <div
           data-overlay-interactive="true"
           className="hud-panel error-banner"

@@ -11,7 +11,7 @@ import type { LipSyncMode } from "./lipSyncController";
 import type { ShaderMode } from "./wuwaToonPlugin";
 
 export type BackdropMode = "dark" | "light" | "transparent";
-export type CameraPreset = "full" | "upper" | "face" | "reset";
+export type CameraPreset = "full" | "upper" | "bust" | "face" | "reset";
 
 export type BodyPartId =
   | "head"

@@ -205,6 +205,8 @@ export class ViewerEngine {
     | null = null;
 
   private _activeCharacter: LoadedCharacterHandle | null = null;
+  private _cameraLocked = false;
+  private _bustFramingOverride: { radiusScale?: number; targetY?: number } | null = null;
   private _cameraAnim: CameraAnimation | null = null;
   private _loadSeq = 0;
   private _disposed = false;
@@ -1497,7 +1499,10 @@ export class ViewerEngine {
             normalized === "wave_l" ||
             normalized === "wave_r" ||
             normalized === "nod" ||
-            normalized === "shake_head"
+            normalized === "shake_head" ||
+            normalized === "ponder" ||
+            normalized === "laugh_forward" ||
+            normalized === "laugh_back"
           ? (normalized as ReactionKind)
           : null;
 
@@ -1519,6 +1524,9 @@ export class ViewerEngine {
       kick_r: 1.25,
       nod: 1.15,
       shake_head: 1.2,
+      ponder: 2.8,
+      laugh_forward: 2.2,
+      laugh_back: 2.2,
     };
 
     const loop = options?.loop ?? false;
@@ -1719,6 +1727,30 @@ export class ViewerEngine {
       durationMs: effectiveDuration,
       appliedMorphs: targetMorphs,
     };
+  }
+
+  public isCameraLocked(): boolean {
+    return this._cameraLocked;
+  }
+
+  public setBustFraming(opts: { radiusScale?: number; targetY?: number } | null): void {
+    this._bustFramingOverride = opts;
+    if (this._activeCharacter) {
+      this.setCameraPreset("bust", false);
+    }
+  }
+
+  public setCameraLocked(locked: boolean): void {
+    if (this._cameraLocked === locked) return;
+    this._cameraLocked = locked;
+    if (locked) {
+      this._camera.detachControl();
+    } else {
+      const canvas = this._engine.getRenderingCanvas();
+      if (canvas) {
+        this._camera.attachControl(canvas, true);
+      }
+    }
   }
 
   public setCameraPreset(preset: CameraPreset, animate = true): void {
@@ -2054,6 +2086,17 @@ export class ViewerEngine {
         beta: Math.PI * 0.49,
         radius: Math.max(3.2, height * 0.34),
         target: new Vector3(center.x, min.y + height * 0.88, center.z),
+      };
+    }
+
+    if (preset === "bust") {
+      const radiusScale = this._bustFramingOverride?.radiusScale ?? 0.4;
+      const targetY = this._bustFramingOverride?.targetY ?? 0.805;
+      return {
+        alpha: -Math.PI / 2,
+        beta: Math.PI * 0.485,
+        radius: Math.max(2.6, height * radiusScale),
+        target: new Vector3(center.x, min.y + height * targetY, center.z),
       };
     }
 

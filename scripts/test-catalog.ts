@@ -15,6 +15,10 @@ import {
   resolveMmdBoneNameForHumanoidKey,
 } from "../src/viewer/humanoidBoneMap.ts";
 import {
+  EndfieldFaceRig,
+  type WarfarinFaceRigData,
+} from "../src/viewer/endfieldFaceRig.ts";
+import {
   classifyClipCategory,
   selectCategorizedClips,
 } from "./lib/clipClassifier.ts";
@@ -633,4 +637,22 @@ test("normalizeHumanoidBoneKey maps separator-less WuWa Bip001 bone names", () =
   assert.equal(normalizeHumanoidBoneKey("Bip001RCalf"), "r_calf");
   assert.equal(normalizeHumanoidBoneKey("Bip001RFoot"), "r_foot");
   assert.equal(normalizeHumanoidBoneKey("Bip001RToe0"), "r_toe0");
+});
+
+test("EndfieldFaceRig prioritizes native vowel phoneme ctrls and wink fallback on Zhuang Fangyi", async () => {
+  const facePath = path.resolve(
+    "assets/originals/ake/zhuang-fangyi/face.json"
+  );
+  const raw = await fsp.readFile(facePath, "utf8");
+  const data = JSON.parse(raw) as WarfarinFaceRigData;
+  const rig = new EndfieldFaceRig(data, []);
+
+  assert.deepEqual(rig.getVirtualMorphCtrlNames("あ"), ["mouth_a_normal_ctrl"]);
+  assert.deepEqual(rig.getVirtualMorphCtrlNames("い"), ["mouth_i_normal_ctrl"]);
+  assert.deepEqual(rig.getVirtualMorphCtrlNames("う"), ["mouth_u_normal_ctrl"]);
+  assert.deepEqual(rig.getVirtualMorphCtrlNames("え"), ["mouth_e_normal_ctrl"]);
+  assert.deepEqual(rig.getVirtualMorphCtrlNames("お"), ["mouth_o_normal_ctrl"]);
+  assert.ok(
+    rig.getVirtualMorphCtrlNames("ウィンク").includes("eye_thinkcloseeyes_a_R_ctrl")
+  );
 });

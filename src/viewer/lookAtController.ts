@@ -170,7 +170,8 @@ export class LookAtController {
     dtSeconds: number,
     scene: Scene,
     camera: Camera,
-    strength = 1.0
+    strength = 1.0,
+    gazeOverride?: { yawNorm: number; pitchNorm: number; weight: number }
   ): Map<string, Quaternion> {
     const dt = Math.min(Math.max(dtSeconds, 0), 0.1);
     let targetHeadYaw = 0;
@@ -269,10 +270,20 @@ export class LookAtController {
     this._eyeYaw += (targetEyeYaw - this._eyeYaw) * eyeAlpha;
     this._eyePitch += (targetEyePitch - this._eyePitch) * eyeAlpha;
 
+    const overrideW = gazeOverride ? clamp(gazeOverride.weight, 0, 1) : 0;
+    const finalEyeYaw =
+      overrideW > 0.001
+        ? this._eyeYaw * (1 - overrideW) + clamp(gazeOverride!.yawNorm, -1, 1) * 0.28 * overrideW
+        : this._eyeYaw;
+    const finalEyePitch =
+      overrideW > 0.001
+        ? this._eyePitch * (1 - overrideW) + clamp(gazeOverride!.pitchNorm, -1, 1) * 0.24 * overrideW
+        : this._eyePitch;
+
     // Drive AKE EndfieldFaceRig gaze controls when present
     if (this._model?.morph.setGazeOffset) {
-      const normYaw = clamp(this._eyeYaw / 0.28, -1, 1);
-      const normPitch = clamp(this._eyePitch / 0.24, -1, 1);
+      const normYaw = clamp(finalEyeYaw / 0.28, -1, 1);
+      const normPitch = clamp(finalEyePitch / 0.24, -1, 1);
       this._model.morph.setGazeOffset(normYaw, normPitch);
     }
 
@@ -280,8 +291,8 @@ export class LookAtController {
     if (
       Math.abs(this._headYaw) < 1e-4 &&
       Math.abs(this._headPitch) < 1e-4 &&
-      Math.abs(this._eyeYaw) < 1e-4 &&
-      Math.abs(this._eyePitch) < 1e-4
+      Math.abs(finalEyeYaw) < 1e-4 &&
+      Math.abs(finalEyePitch) < 1e-4
     ) {
       return out;
     }
@@ -314,8 +325,8 @@ export class LookAtController {
         this._leftEyeBone.name,
         charEulerToLocalQuat(
           this._leftEyeFrame,
-          this._eyeYaw,
-          this._eyePitch,
+          finalEyeYaw,
+          finalEyePitch,
           0
         )
       );
@@ -325,8 +336,8 @@ export class LookAtController {
         this._rightEyeBone.name,
         charEulerToLocalQuat(
           this._rightEyeFrame,
-          this._eyeYaw,
-          this._eyePitch,
+          finalEyeYaw,
+          finalEyePitch,
           0
         )
       );

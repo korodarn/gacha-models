@@ -51,7 +51,8 @@ body,
   background-position: 0 0, 0 12px, 12px -12px, -12px 0;
 }
 
-.viewport-shell.tauri-overlay.backdrop-transparent {
+.viewport-shell.tauri-overlay.backdrop-transparent,
+.viewport-shell.avatar-embed.backdrop-transparent {
   background-color: transparent;
   background-image: none;
 }
@@ -1343,4 +1344,77 @@ body,
 .clip-badge.cat-combat {
   background: rgba(249, 115, 22, 0.22);
   color: #fed7aa;
+}
+
+/* Avatar / Demo Mode Overlay */
+.avatar-demo-topbar {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.avatar-demo-caption {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 40;
+  width: min(560px, calc(100vw - 32px));
+  padding: 12px 18px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #f8fafc;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.avatar-demo-caption-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.avatar-demo-phase-badge {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.22);
+  color: #bae6fd;
+}
+
+.avatar-demo-step {
+  font-size: 11px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.avatar-demo-text {
+  font-size: 14px;
+  line-height: 1.4;
+  color: #e2e8f0;
+}
+
+.avatar-demo-progress {
+  margin-top: 8px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.avatar-demo-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  transition: width 120ms linear;
 }

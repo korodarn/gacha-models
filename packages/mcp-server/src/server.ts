@@ -14,11 +14,13 @@ import {
   BUILTIN_ANIMATION_CLIPS,
   CAMERA_PRESET_IDS,
   EXPRESSION_PRESET_IDS,
+  type AvatarPerformResult,
   type CaptureFrameResult,
   type LoadCharacterResult,
   type MoveCharacterResult,
   type PlayAnimationResult,
   type RigDiagnosticsResult,
+  type SetAvatarModeResult,
   type SetCameraResult,
   type SetCharacterRotationResult,
   type SetExpressionResult,
@@ -232,7 +234,7 @@ export function createGachaMcpServer(options: {
     {
       title: "Play Animation",
       description:
-        "Play a built-in companion clip ('idle', 'headpat', 'face_poke', 'torso_poke', 'wave_l', 'wave_r', 'nod', 'shake_head') or a local .vmd/.bvmd file from motions/.",
+        "Play a built-in companion clip ('idle', 'headpat', 'face_poke', 'torso_poke', 'wave_l', 'wave_r', 'nod', 'shake_head', 'ponder', 'laugh_forward', 'laugh_back') or a local .vmd/.bvmd file from motions/.",
       inputSchema: {
         clip_id: z
           .string()
@@ -664,6 +666,146 @@ export function createGachaMcpServer(options: {
             zDeg: args.z_deg,
             hitboxesVisible: args.hitboxes_visible,
             physicsEnabled: args.physics_enabled,
+          }
+        );
+        return jsonResult(res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "avatar_perform",
+    {
+      title: "Avatar Perform (Chat Turn)",
+      description:
+        "Simplified single-call endpoint for chat avatars. Optionally sets an expression, triggers a gesture ('idle', 'nod', 'shake_head', 'ponder', 'laugh_forward', 'laugh_back', 'wave_l', 'wave_r'), and drives lip-sync from audio_url / audio_base64 (live Web Audio amplitude) or timed keyframes.",
+      inputSchema: {
+        expression: z
+          .string()
+          .optional()
+          .describe("Expression preset ('neutral', 'happy', 'shy', 'surprised', 'wink', 'angry', 'sad')."),
+        expression_weight: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe("Optional expression strength (0..1, default: 0.9)."),
+        gesture: z
+          .string()
+          .optional()
+          .describe("Optional gesture clip id ('idle', 'nod', 'shake_head', 'ponder', 'laugh_forward', 'laugh_back', 'wave_l', 'wave_r')."),
+        gesture_loop: z
+          .boolean()
+          .optional()
+          .describe("Whether the gesture should loop (default: false)."),
+        audio_url: z
+          .string()
+          .optional()
+          .describe("Optional URL to an audio file to play with synced lip-sync."),
+        audio_base64: z
+          .string()
+          .optional()
+          .describe("Optional base64-encoded audio payload (or data URL) to play with synced lip-sync."),
+        audio_mime_type: z
+          .string()
+          .optional()
+          .describe("MIME type for audio_base64 (default: 'audio/wav')."),
+        keyframes: z
+          .array(
+            z.object({
+              time_ms: z.number(),
+              viseme: z.string().optional(),
+              amplitude: z.number().min(0).max(1).optional(),
+            })
+          )
+          .optional()
+          .describe("Optional timed viseme/amplitude keyframes for mouth shapes."),
+        speaking: z
+          .boolean()
+          .optional()
+          .describe("Explicitly toggle speaking state when no audio is provided."),
+        amplitude: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe("Optional speaking amplitude (0..1) when speaking=true without audio."),
+        duration_ms: z
+          .number()
+          .optional()
+          .describe("Optional duration in ms for expression/speaking hold."),
+        caption: z
+          .string()
+          .optional()
+          .describe("Optional caption text (shown only if demo overlay is active)."),
+      },
+    },
+    async (args) => {
+      try {
+        await bridge.waitForViewport(5000);
+        const res = await bridge.callViewport<AvatarPerformResult>(
+          "avatar_perform",
+          {
+            expression: args.expression,
+            expressionWeight: args.expression_weight,
+            gesture: args.gesture,
+            gestureLoop: args.gesture_loop,
+            audioUrl: args.audio_url,
+            audioBase64: args.audio_base64,
+            audioMimeType: args.audio_mime_type,
+            keyframes: args.keyframes,
+            speaking: args.speaking,
+            amplitude: args.amplitude,
+            durationMs: args.duration_ms,
+            caption: args.caption,
+          }
+        );
+        return jsonResult(res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "set_avatar_mode",
+    {
+      title: "Set Avatar Mode",
+      description:
+        "Toggle the clean chat-embed avatar mode (hides HUD chrome, locks camera to torso-and-up preset, optionally enables transparent backdrop or demo caption loop).",
+      inputSchema: {
+        enabled: z.boolean().describe("Enable or disable avatar mode."),
+        transparent: z
+          .boolean()
+          .optional()
+          .describe("Use transparent backdrop when avatar mode is enabled (default: true)."),
+        lock_camera: z
+          .boolean()
+          .optional()
+          .describe("Lock orbit/zoom camera controls in avatar mode (default: true)."),
+        preset: z
+          .enum(CAMERA_PRESET_IDS)
+          .optional()
+          .describe("Camera framing preset (default: 'bust')."),
+        demo: z
+          .boolean()
+          .optional()
+          .describe("Show the scripted demo showcase loop and captions (default: false)."),
+      },
+    },
+    async (args) => {
+      try {
+        await bridge.waitForViewport(5000);
+        const res = await bridge.callViewport<SetAvatarModeResult>(
+          "set_avatar_mode",
+          {
+            enabled: args.enabled,
+            transparent: args.transparent,
+            lockCamera: args.lock_camera,
+            preset: args.preset,
+            demo: args.demo,
           }
         );
         return jsonResult(res);
